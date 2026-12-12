@@ -95,21 +95,38 @@ jobs:
         run: ./scripts/prepare_device_libs.sh --abi "${{ steps.abis.outputs.abis }}"
 
       - name: Build debug APK
-        run: ./gradlew :app:assembleDebug -PvoicevoxAbis=${{ steps.abis.outputs.abis }} --no-daemon --stacktrace
+        run: |
+          set -o pipefail
+          ./gradlew :app:assembleDebug -PvoicevoxAbis=${{ steps.abis.outputs.abis }} \
+            --no-daemon --stacktrace --console=plain 2>&1 | tee gradle.log
 
       - name: Report Gradle failure
-        # 失敗時はログの末尾を annotation として出す（PR/コミット画面から原因を読めるように）
+        # 失敗時はコンパイルエラー等を annotation として出す（PR/コミット画面から読めるように）
         if: failure()
         run: |
           {
-            echo "### Gradle / SDK 診断"
+            echo "### Gradle 診断"
             echo '```'
-            java -version 2>&1
+            java -version 2>&1 || true
             echo "ANDROID_HOME=$ANDROID_HOME"
-            ls "${ANDROID_HOME}/platforms" 2>&1 | tail -5
+            ls "${ANDROID_HOME}/platforms" 2>&1 | tail -5 || true
             echo '```'
+            if [[ -f gradle.log ]]; then
+              echo "### gradle.log（抜粋）"
+              echo '```'
+              grep -nE '^(e: |w: .*error|error:|FAILURE|\* What went wrong|Caused by:|> Task .* FAILED|Execution failed)' -A4 gradle.log | head -120
+              echo '```'
+            fi
           } | tee -a "$GITHUB_STEP_SUMMARY"
-          echo "::error title=APK build failed::上のステップのログと、このジョブの Summary を確認してください"
+          if [[ -f gradle.log ]]; then
+            # annotation は 1 行 2000 文字程度に収める
+            msg="$(grep -E '^(e: |error:|\* What went wrong|Caused by:|Execution failed)' gradle.log | head -20 | cut -c1-500)"
+            if [[ -n "$msg" ]]; then
+              echo "::error title=Gradle failed::${msg}"
+            else
+              echo "::error title=Gradle failed::gradle.log を確認してください"
+            fi
+          fi
 
       - name: Build release APK
         if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
@@ -120,7 +137,9 @@ jobs:
           VOICEVOX_KEY_PASSWORD: ${{ secrets.VOICEVOX_KEY_PASSWORD }}
         run: |
           # 自前の署名鍵が Secrets に無ければ debug 鍵で署名される（build.gradle.kts 側で判定）
-          ./gradlew :app:assembleRelease -PvoicevoxAbis=${{ steps.abis.outputs.abis }} --no-daemon --stacktrace
+          set -o pipefail
+          ./gradlew :app:assembleRelease -PvoicevoxAbis=${{ steps.abis.outputs.abis }} \
+            --no-daemon --stacktrace --console=plain 2>&1 | tee -a gradle.log
 
       - name: Collect APKs
         run: |

@@ -49,15 +49,52 @@ jobs:
         run: python3 ../scripts/make_stub_aar.py --out app/libs
 
       - name: Lint (Android)
-        run: ./gradlew :app:lintDebug --no-daemon --stacktrace
+        run: |
+          set -o pipefail
+          ./gradlew :app:lintDebug --no-daemon --stacktrace --console=plain 2>&1 | tee gradle.log
 
       - name: Assemble debug APK
-        run: ./gradlew :app:assembleDebug --no-daemon --stacktrace
+        run: |
+          set -o pipefail
+          ./gradlew :app:assembleDebug --no-daemon --stacktrace --console=plain 2>&1 | tee -a gradle.log
 
       - name: Report Gradle failure
+        # 失敗時はコンパイルエラー等を annotation として出す（PR/コミット画面から読めるように）
         if: failure()
         run: |
-          echo "::error title=Lint/Assemble failed::失敗したステップのログを確認してください"
+          {
+            echo "### Gradle 診断"
+            echo '```'
+            java -version 2>&1 || true
+            echo "ANDROID_HOME=$ANDROID_HOME"
+            ls "${ANDROID_HOME}/platforms" 2>&1 | tail -5 || true
+            echo '```'
+            if [[ -f gradle.log ]]; then
+              echo "### gradle.log（抜粋）"
+              echo '```'
+              grep -nE '^(e: |w: .*error|error:|FAILURE|\* What went wrong|Caused by:|> Task .* FAILED|Execution failed)' -A4 gradle.log | head -120
+              echo '```'
+            fi
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          if [[ -f gradle.log ]]; then
+            # annotation は 1 行 2000 文字程度に収める
+            msg="$(grep -E '^(e: |error:|\* What went wrong|Caused by:|Execution failed)' gradle.log | head -20 | cut -c1-500)"
+            if [[ -n "$msg" ]]; then
+              echo "::error title=Gradle failed::${msg}"
+            else
+              echo "::error title=Gradle failed::gradle.log を確認してください"
+            fi
+          fi
+
+      - name: Upload lint report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lint-report
+          path: |
+            android/app/build/reports/lint-results-debug.html
+            android/app/build/reports/lint-results-debug.txt
+          if-no-files-found: ignore
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
