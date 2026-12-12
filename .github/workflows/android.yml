@@ -1,0 +1,55 @@
+name: Android CI
+
+on:
+  push:
+    branches: ["**"]
+    paths:
+      - "android/**"
+      - ".github/workflows/android.yml"
+  pull_request:
+    paths:
+      - "android/**"
+      - ".github/workflows/android.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: android-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: assembleDebug (stub core)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Prepare stub VOICEVOX CORE AAR
+        # VOICEVOX CORE の AAR は約 30MB あり CI で毎回落とすのは重いので、
+        # Java API と同じ FQCN を持つ「署名用スタブ」を組み立ててコンパイルだけ検証する。
+        # 実機ビルドは README の手順で本物の AAR を置いて行う。
+        run: python3 ../scripts/make_stub_aar.py --out app/libs
+
+      - name: Lint (Android)
+        run: ./gradlew :app:lintDebug --no-daemon --stacktrace
+
+      - name: Assemble debug APK
+        run: ./gradlew :app:assembleDebug --no-daemon --stacktrace
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-debug-stub
+          path: android/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: warn

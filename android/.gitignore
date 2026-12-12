@@ -1,0 +1,13 @@
+# Gradle
+.gradle/
+build/
+local.properties
+*.iml
+
+# 手元で取得するバイナリ（README 参照）
+libs/m2/
+app/libs/*.aar
+app/libs/*.pom
+app/src/main/jniLibs/*/*.so
+app/src/main/assets/dict/*.tar.gz
+app/src/main/assets/dict/open_jtalk_dic_utf_8-1.11/

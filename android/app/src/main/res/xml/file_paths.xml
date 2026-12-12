@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- 書き出した WAV を他アプリへ共有する -->
+    <cache-path name="export" path="export/" />
+</paths>

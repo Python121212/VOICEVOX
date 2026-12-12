@@ -1,0 +1,7 @@
+# Python
+__pycache__/
+*.pyc
+
+# Android/Gradle（android/ 配下は android/.gitignore も参照）
+.gradle/
+local.properties

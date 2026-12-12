@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Compose 側で配色するので、起動時はシステムのダーク設定に追従するだけ -->
+    <!-- ダークテーマでも文字が読めるよう DayNight 系を親にする -->
+    <style name="Theme.Voicevox" parent="android:Theme.DeviceDefault.DayNight.NoActionBar">
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
+</resources>
