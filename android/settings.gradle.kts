@@ -22,7 +22,7 @@ dependencyResolutionManagement {
         // java_packages.zip を展開したディレクトリを指す（README の手順 ①）。
         maven {
             name = "voicevoxCoreLocal"
-            url = uri(rootProject.layout.projectDirectory.dir("libs/m2"))
+            url = uri(rootDir.resolve("libs/m2"))
             metadataSources { artifact() } // .module が無いので POM だけで解決する
         }
     }

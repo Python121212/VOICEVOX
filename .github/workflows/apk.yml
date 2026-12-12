@@ -1,0 +1,141 @@
+name: Build APK
+
+# GitHub Actions で本物の APK をビルドする。
+#   - ブランチへの push / PR: debug APK をビルドして artifact に添付
+#   - 手動実行 / タグ: release APK（debug 鍵で署名。自前鍵があればそれ）をビルドし、
+#     タグ実行時は GitHub Release に APK を添付
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+    paths-ignore:
+      - "**.md"
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      abis:
+        description: "対象 ABI（カンマ区切り）"
+        required: false
+        default: "arm64-v8a"
+      build_release:
+        description: "release APK も作る"
+        type: boolean
+        default: true
+
+concurrency:
+  group: apk-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write # タグ実行時に Release へ APK を添付するため
+
+env:
+  VOICEVOX_CORE_VERSION: "0.17.1"
+  ONNXRUNTIME_VERSION: "1.23.2"
+
+jobs:
+  build:
+    name: assemble (${{ matrix.abi }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - abi: arm64-v8a
+            gradle_abis: arm64-v8a
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve ABI list
+        id: abis
+        run: |
+          # 手動実行時は入力を、それ以外は matrix を使う
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" && -n "${{ inputs.abis }}" ]]; then
+            echo "abis=${{ inputs.abis }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "abis=${{ matrix.gradle_abis }}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Check Gradle wrapper
+        # wrapper は同梱済み。実行権限が落ちていても動くよう gradle コマンドは使わない。
+        run: chmod +x gradlew && ./gradlew --version
+
+      - name: Cache VOICEVOX binaries
+        id: cache-voicevox
+        uses: actions/cache@v4
+        with:
+          path: .ci-cache
+          key: voicevox-${{ env.VOICEVOX_CORE_VERSION }}-ort-${{ env.ONNXRUNTIME_VERSION }}-${{ steps.abis.outputs.abis }}
+
+      - name: Fetch VOICEVOX CORE (AAR) and ONNX Runtime
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./scripts/prepare_device_libs.sh --abi "${{ steps.abis.outputs.abis }}"
+
+      - name: Build debug APK
+        run: ./gradlew :app:assembleDebug -PvoicevoxAbis=${{ steps.abis.outputs.abis }} --no-daemon --stacktrace
+
+      - name: Build release APK
+        if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+        env:
+          VOICEVOX_KEYSTORE_PATH: ${{ secrets.VOICEVOX_KEYSTORE_PATH }}
+          VOICEVOX_KEYSTORE_PASSWORD: ${{ secrets.VOICEVOX_KEYSTORE_PASSWORD }}
+          VOICEVOX_KEY_ALIAS: ${{ secrets.VOICEVOX_KEY_ALIAS }}
+          VOICEVOX_KEY_PASSWORD: ${{ secrets.VOICEVOX_KEY_PASSWORD }}
+        run: |
+          # 自前の署名鍵が Secrets に無ければ debug 鍵で署名される（build.gradle.kts 側で判定）
+          ./gradlew :app:assembleRelease -PvoicevoxAbis=${{ steps.abis.outputs.abis }} --no-daemon --stacktrace
+
+      - name: Collect APKs
+        run: |
+          mkdir -p ../dist
+          find app/build/outputs/apk -name '*.apk' -print -exec cp {} ../dist/ \;
+          ls -lh ../dist
+
+      - name: Verify APK contains native libraries
+        run: |
+          set -e
+          apk=$(find ../dist -name '*.apk' | head -n 1)
+          echo "checking $apk"
+          unzip -l "$apk" | grep -E 'lib/.*\.so' | sed 's/^/  /'
+          # VOICEVOX CORE（JNI）と ONNX Runtime、libc++_shared が入っていること
+          unzip -l "$apk" | grep -q 'lib/.*/libvoicevox_core_java_api.so'
+          unzip -l "$apk" | grep -q 'lib/.*/libvoicevox_onnxruntime.so'
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: voicevox-apk-${{ github.sha }}-${{ matrix.abi }}
+          path: dist/*.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Attach APKs to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.apk
+          generate_release_notes: true
+          body: |
+            VOICEVOX CORE (${{ env.VOICEVOX_CORE_VERSION }}) / ONNX Runtime
+            (${{ env.ONNXRUNTIME_VERSION }}) 同梱の Android ビルドです。
+
+            - インストール前に「提供元不明のアプリ」を許可してください
+            - 生成した音声を公開する際は「VOICEVOX:キャラクター名」のクレジット表記が必要です
+            - 音声モデル（VVM）は初回起動時にアプリ内でダウンロードします

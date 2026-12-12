@@ -60,9 +60,53 @@ android {
         versionName = "0.1.0"
 
         // VOICEVOX CORE は arm64-v8a と x86_64 のバイナリを配布している。
-        // 実機配布は arm64 のみで十分。エミュレータで試すときは x86_64 も追加する。
+        // 既定は実機向けの arm64 のみ。エミュレータ検証時は -PvoicevoxAbis=arm64-v8a,x86_64 を渡す。
+        val voicevoxAbis =
+            (providers.gradleProperty("voicevoxAbis").orNull ?: "arm64-v8a")
+                .split(",")
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+        require(voicevoxAbis.isNotEmpty()) { "-PvoicevoxAbis が空です" }
         ndk {
-            abiFilters += listOf("arm64-v8a")
+            abiFilters += voicevoxAbis
+        }
+    }
+
+    /**
+     * リリース用署名。
+     *
+     * CI では debug のキーストアで署名する（`assembleRelease` の成果物 = インストール可能な APK）。
+     * 配布用に自分のキーを使う場合は、リポジトリ直下に置いた `release.keystore` と
+     * `keystore.properties` を用意するか、環境変数
+     * `VOICEVOX_KEYSTORE_PATH` / `VOICEVOX_KEYSTORE_PASSWORD` /
+     * `VOICEVOX_KEY_ALIAS` / `VOICEVOX_KEY_PASSWORD` を設定する。
+     *
+     * keystore.properties の例:
+     *   storeFile=release.keystore
+     *   storePassword=****
+     *   keyAlias=voicevox
+     *   keyPassword=****
+     */
+    signingConfigs {
+        create("releaseFromProps") {
+            val propsFile = rootProject.file("keystore.properties")
+            val props = java.util.Properties()
+            if (propsFile.isFile) {
+                propsFile.inputStream().use { props.load(it) }
+            }
+            val propsStorePath = props.getProperty("storeFile")
+            val storePath =
+                System.getenv("VOICEVOX_KEYSTORE_PATH")
+                    ?: propsStorePath?.let { rootProject.file(it).absolutePath }
+            // 存在しないパスを設定するとビルドが失敗するので、実在するときだけ使う
+            if (storePath != null && file(storePath).isFile) {
+                storeFile = file(storePath)
+                storePassword =
+                    System.getenv("VOICEVOX_KEYSTORE_PASSWORD") ?: props.getProperty("storePassword")
+                keyAlias = System.getenv("VOICEVOX_KEY_ALIAS") ?: props.getProperty("keyAlias")
+                keyPassword =
+                    System.getenv("VOICEVOX_KEY_PASSWORD") ?: props.getProperty("keyPassword")
+            }
         }
     }
 
@@ -74,6 +118,13 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
+            // 自前のキーが用意されていればそれで、無ければ debug 鍵で署名する（CI 既定）
+            signingConfig =
+                if (signingConfigs.getByName("releaseFromProps").storeFile != null) {
+                    signingConfigs.getByName("releaseFromProps")
+                } else {
+                    signingConfigs.getByName("debug")
+                }
         }
     }
 
@@ -103,10 +154,26 @@ android {
     }
 }
 
+/**
+ * 出力 APK のファイル名を `voicevox-android-<versionName>-<buildType>.apk` にする。
+ * （AGP 8 系では applicationVariants ではなく androidComponents を使う）
+ */
+androidComponents {
+    onVariants { variant ->
+        variant.outputs.forEach { output ->
+            val impl = output as com.android.build.api.variant.impl.VariantOutputImpl
+            val name = "voicevox-android-${variant.versionName}-${variant.buildType}.apk"
+            impl.outputFileName.set(name)
+        }
+    }
+}
+
 dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
+    // collectAsStateWithLifecycle は lifecycle-runtime-compose に含まれる
+    implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.activity.compose)
 
     implementation(platform(libs.androidx.compose.bom))
@@ -122,7 +189,8 @@ dependencies {
     // Open JTalk 辞書（tar.gz）の展開に使用
     implementation(libs.commons.compress)
 
-    // VOICEVOX CORE（Java API）。AAR は installVoicevoxAar で配置する。
+    // VOICEVOX CORE（Java API）。AAR は prepare_device_libs.sh / installVoicevoxAar で配置する。
+    // 無い場合は build.gradle.kts 末尾の警告どおり失敗する（無言で落ちるのを避ける）。
     implementation(files("libs/voicevoxcore-android-$voicevoxCoreVersion.aar"))
     // AAR が実行時に使うライブラリ。推移解決に頼らず明示しておく。
     implementation(libs.gson)
