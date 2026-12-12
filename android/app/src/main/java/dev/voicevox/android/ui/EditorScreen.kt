@@ -5,7 +5,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -191,15 +190,6 @@ fun EditorScreen(
             currentCredit = viewModel.creditForCurrentVoice(),
             onDismiss = { viewModel.showCredits(false) },
         )
-    }
-}
-
-/** 見出し + 右側のアクション（タイトル行）。 */
-@Composable
-private fun SectionHeader(title: String, actions: @Composable RowScope.() -> Unit = {}) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(title, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-        actions()
     }
 }
 

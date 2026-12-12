@@ -65,8 +65,14 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Show Android SDK
+        # ubuntu-latest には Android SDK (platforms/build-tools) がプリインストール済み。
+        # 追加アクションを挟むと Node の非推奨警告や余計な失敗要因になるため使わない。
+        run: |
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT"
+          ls "$ANDROID_HOME/platforms" | tail -3
+          ls "$ANDROID_HOME/build-tools" | tail -3
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -90,6 +96,20 @@ jobs:
 
       - name: Build debug APK
         run: ./gradlew :app:assembleDebug -PvoicevoxAbis=${{ steps.abis.outputs.abis }} --no-daemon --stacktrace
+
+      - name: Report Gradle failure
+        # 失敗時はログの末尾を annotation として出す（PR/コミット画面から原因を読めるように）
+        if: failure()
+        run: |
+          {
+            echo "### Gradle / SDK 診断"
+            echo '```'
+            java -version 2>&1
+            echo "ANDROID_HOME=$ANDROID_HOME"
+            ls "${ANDROID_HOME}/platforms" 2>&1 | tail -5
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "::error title=APK build failed::上のステップのログと、このジョブの Summary を確認してください"
 
       - name: Build release APK
         if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')

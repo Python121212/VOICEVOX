@@ -47,7 +47,11 @@ fun AccentEditor(
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("アクセント", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+            Text(
+                text = "アクセント",
+                style = MaterialTheme.typography.titleSmall,
+                modifier = Modifier.weight(1f),
+            )
             actionRow?.invoke()
         }
         ElevatedCard(Modifier.fillMaxWidth()) {
@@ -124,7 +128,8 @@ private fun PhraseRow(
             modifier =
                 Modifier.clickable(
                     onClickLabel = "疑問文の語尾上げを切り替え",
-                ) { onToggleInterrogative(phrase.index) },
+                    onClick = { onToggleInterrogative(phrase.index) },
+                ),
         )
     }
 }

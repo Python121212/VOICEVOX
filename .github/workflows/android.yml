@@ -35,6 +35,14 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      # ubuntu-latest のランナーには Android SDK がプリインストールされているので
+      # 追加のセットアップアクションは使わない（NDK も不要）。
+      - name: Show Android SDK
+        run: |
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT"
+          ls "$ANDROID_HOME/platforms" | tail -3
+
       - name: Prepare stub VOICEVOX CORE AAR
         # 本物の APK は apk.yml が作る。ここでは AAR のダウンロードをせずに
         # コンパイル・Lint が通ることだけを高速に検証する（AAR は約 30MB あるため）。
@@ -45,6 +53,11 @@ jobs:
 
       - name: Assemble debug APK
         run: ./gradlew :app:assembleDebug --no-daemon --stacktrace
+
+      - name: Report Gradle failure
+        if: failure()
+        run: |
+          echo "::error title=Lint/Assemble failed::失敗したステップのログを確認してください"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
