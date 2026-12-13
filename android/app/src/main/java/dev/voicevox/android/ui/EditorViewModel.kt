@@ -669,16 +669,10 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
                 val channels = if (query.outputStereo) 2 else 1
                 val format = Wav.Format(rate, channels, 16, 0, 44)
                 val chunks = ArrayList<ByteArray>()
-                var started = false
                 val expectedBytes = estimateBytes(query, rate, channels)
 
-                engine.synthesizeStreaming(query, voice.styleId, synthCancel) { pcm, _ ->
-                    chunks += pcm
-                    if (!started) {
-                        // 最初のチャンクで再生開始（無音の prePhonemeLength 中に鳴り始める）
-                        player.startStream(format, expected = expectedBytes) {
-                            _state.update { it.copy(playing = false, playbackProgress = 0f) }
-                        }
+                try {
+                    streamInto(query, voice, format, expectedBytes, chunks) {
                         _state.update {
                             it.copy(
                                 synthesizing = false,
@@ -688,24 +682,50 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
                             )
                         }
                         startProgressPolling()
-                        started = true
                     }
-                    if (!player.enqueue(pcm)) {
-                        throw kotlinx.coroutines.CancellationException("playback stopped")
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    // 古い VVM（vvm_format_version 1）では createAudioFeature が使えない。
+                    // その場合は従来の一括合成にフォールバックし、少なくとも音は出す。
+                    Log.w(TAG, "streaming failed; falling back to one-shot synthesis", e)
+                    player.stop()
+                    _state.update { it.copy(playing = false, playbackProgress = 0f) }
+                    val wav = engine.synthesize(query, voice.styleId)
+                    pendingWav = wav
+                    val elapsed = (System.nanoTime() - startedAt) / 1_000_000
+                    _state.update {
+                        it.copy(
+                            synthesizing = false,
+                            streaming = false,
+                            hasWav = true,
+                            lastSynthesisMs = elapsed,
+                            lastAudioSeconds =
+                                Wav.parseFormat(wav)?.let { Wav.durationSeconds(it) } ?: 0.0,
+                        )
                     }
+                    player.play(wav) {
+                        _state.update { it.copy(playing = false, playbackProgress = 0f) }
+                    }
+                    _state.update { it.copy(playing = true) }
+                    startProgressPolling()
+                    refreshExportPreview()
+                    return@launch
                 }
                 player.endStream()
 
                 val pcmBytes = concat(chunks)
-                val wav = ByteArrayOutputStream(pcmBytes.size + 44).apply {
-                    write(Wav.header(rate, channels, pcmBytes.size))
-                    write(pcmBytes)
-                }.toByteArray()
+                val wav =
+                    ByteArrayOutputStream(pcmBytes.size + 44)
+                        .apply {
+                            write(Wav.header(rate, channels, pcmBytes.size))
+                            write(pcmBytes)
+                        }
+                        .toByteArray()
                 pendingWav = wav
 
                 val elapsed = (System.nanoTime() - startedAt) / 1_000_000
-                val seconds =
-                    pcmBytes.size.toDouble() / (rate * channels * 2).coerceAtLeast(1)
+                val seconds = pcmBytes.size.toDouble() / (rate * channels * 2).coerceAtLeast(1)
                 _state.update {
                     it.copy(
                         synthesizing = false,
@@ -723,8 +743,41 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
                 Log.e(TAG, "synthesis failed", e)
                 player.stop()
                 _state.update {
-                    it.copy(synthesizing = false, streaming = false, playing = false, errorMessage = e.message)
+                    it.copy(
+                        synthesizing = false,
+                        streaming = false,
+                        playing = false,
+                        errorMessage = e.message,
+                    )
                 }
+            }
+        }
+    }
+
+    /**
+     * ストリーミング合成の本体。最初のチャンクが届いた時点で [onStarted] を呼び、再生を始める。
+     */
+    private suspend fun streamInto(
+        query: AudioQuery,
+        voice: VoiceOption,
+        format: Wav.Format,
+        expectedBytes: Int,
+        chunks: MutableList<ByteArray>,
+        onStarted: () -> Unit,
+    ) {
+        var started = false
+        engine.synthesizeStreaming(query, voice.styleId, synthCancel) { pcm, _ ->
+            chunks += pcm
+            if (!started) {
+                // 最初のチャンクで再生開始（prePhonemeLength の無音中に鳴り始める）
+                player.startStream(format, expected = expectedBytes) {
+                    _state.update { it.copy(playing = false, playbackProgress = 0f) }
+                }
+                onStarted()
+                started = true
+            }
+            if (!player.enqueue(pcm)) {
+                throw kotlinx.coroutines.CancellationException("playback stopped")
             }
         }
     }
