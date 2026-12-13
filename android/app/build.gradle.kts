@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
@@ -90,7 +92,7 @@ android {
     signingConfigs {
         create("releaseFromProps") {
             val propsFile = rootProject.file("keystore.properties")
-            val props = java.util.Properties()
+            val props = Properties()
             if (propsFile.isFile) {
                 propsFile.inputStream().use { props.load(it) }
             }
