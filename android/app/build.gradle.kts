@@ -58,8 +58,8 @@ android {
         applicationId = "dev.voicevox.android"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.2.0"
+        versionCode = 3
+        versionName = "0.2.1"
 
         // VOICEVOX CORE は arm64-v8a と x86_64 のバイナリを配布している。
         // 既定は実機向けの arm64 のみ。エミュレータ検証時は -PvoicevoxAbis=arm64-v8a,x86_64 を渡す。
