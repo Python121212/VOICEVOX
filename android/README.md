@@ -89,6 +89,9 @@ libs/m2/jp/hiroshiba/voicevoxcore/
 # 最新の成功したビルドの APK を dist/ に取ってくる
 ./scripts/fetch_apk.sh
 
+# このリポジトリでの検証済み実行（debug + release の 2 本）
+./scripts/fetch_apk.sh --run 49048066322
+
 # 実行 ID を指定 / 一覧 / タグの Release から
 ./scripts/fetch_apk.sh --run 49046072942
 ./scripts/fetch_apk.sh --list
@@ -100,6 +103,7 @@ gh run view --web        # Actions の実行ページ → Artifacts からダウ
 
 > 初回ビルドは AAR（約 30MB）と ONNX Runtime（約 20MB）のダウンロードを含めて **5〜8 分**、
 > 2 回目以降はキャッシュにより短縮されます。
+> 検証済みの実行: debug + release を含む artifact が **47MB**（APK 2 本）でした。
 
 ### 署名について
 

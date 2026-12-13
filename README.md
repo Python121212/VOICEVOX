@@ -18,6 +18,9 @@ GitHub Actions が本物の APK をビルドします。手元に Android SDK �
 # 最新の成功ビルドから APK を dist/ に取得
 ./scripts/fetch_apk.sh
 
+# 検証済みの実行（debug + release の 2 本、約 47MB）
+./scripts/fetch_apk.sh --run 49048066322
+
 # 実行一覧 / 実行 ID 指定 / タグの Release から
 ./scripts/fetch_apk.sh --list
 ./scripts/fetch_apk.sh --run <RUN_ID>

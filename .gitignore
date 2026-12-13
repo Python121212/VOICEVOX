@@ -5,3 +5,6 @@ __pycache__/
 # Android/Gradle（android/ 配下は android/.gitignore も参照）
 .gradle/
 local.properties
+
+# scripts/fetch_apk.sh の取得先
+dist/
