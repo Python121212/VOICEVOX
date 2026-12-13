@@ -8,6 +8,7 @@ composeBom = "2024.11.00"
 coroutines = "1.9.0"
 okhttp = "4.12.0"
 commonsCompress = "1.27.1"
+documentfile = "1.0.1"
 
 # VOICEVOX CORE / ONNX Runtime
 #   0.16.4 以降 = 16KB ページサイズ対応（Google Play 要件）
@@ -30,6 +31,8 @@ androidx-compose-material-icons-extended = { group = "androidx.compose.material"
 kotlinx-coroutines-android = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-android", version.ref = "coroutines" }
 okhttp = { group = "com.squareup.okhttp3", name = "okhttp", version.ref = "okhttp" }
 commons-compress = { group = "org.apache.commons", name = "commons-compress", version.ref = "commonsCompress" }
+# SAF のフォルダへ WAV を書き出すのに使う
+androidx-documentfile = { group = "androidx.documentfile", name = "documentfile", version.ref = "documentfile" }
 
 # voicevox_core_android の AAR が実行時に必要とするもの（POM の推移解決に頼らず明示）
 gson = { group = "com.google.code.gson", name = "gson", version = "2.11.0" }

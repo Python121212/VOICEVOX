@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Share
@@ -25,6 +26,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -32,7 +34,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Slider
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
@@ -47,7 +51,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import java.io.File
+import java.util.Locale
 
 /**
  * エディタ画面。
@@ -55,17 +59,21 @@ import java.io.File
  * 構成は VOICEVOX エディタに寄せている:
  *  - 上: 話者選択
  *  - 中: テキスト入力
- *  - 下: アクセント句（句ごとに「どこまで高いか」を編集）
- *  - 最下: 話速 / 音高 / 抑揚 / 音量 スライダー
+ *  - 下: アクセント句（高さ / ピッチ / 長さの 3 モードで編集）
+ *  - 最下: 話速 / 音高 / 抑揚 / 音量 / 無音 スライダー
+ *  - WAV: ファイル名と保存先を設定してから保存（共有シートも出せる）
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun EditorScreen(
     viewModel: EditorViewModel,
-    onExport: (File) -> Unit,
+    onPickExportFolder: () -> Unit,
+    onShare: (dev.voicevox.android.core.SavedAudio) -> Unit,
+    onSaved: (String) -> Unit,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     var showTuning by remember { mutableStateOf(true) }
+    var showExportSheet by remember { mutableStateOf(false) }
 
     if (state.phase == EditorPhase.NeedsModel) {
         ModelDownloadScreen(viewModel = viewModel, onBack = viewModel::backToEditor)
@@ -88,6 +96,9 @@ fun EditorScreen(
                 actions = {
                     IconButton(onClick = { showTuning = !showTuning }) {
                         Icon(Icons.Default.Tune, contentDescription = "調整")
+                    }
+                    IconButton(onClick = { showExportSheet = true }) {
+                        Icon(Icons.Default.FolderOpen, contentDescription = "保存設定")
                     }
                     IconButton(onClick = { viewModel.showCredits(true) }) {
                         Icon(Icons.Default.Info, contentDescription = "クレジット")
@@ -140,21 +151,41 @@ fun EditorScreen(
             if (state.phrases.isNotEmpty()) {
                 AccentEditor(
                     phrases = state.phrases,
+                    mode = state.fineEditMode,
+                    selectedMora = state.selectedMora,
+                    moraEdited = state.moraEdited,
+                    onModeChange = viewModel::setFineEditMode,
                     onShiftAccent = viewModel::shiftAccent,
                     onToggleInterrogative = viewModel::toggleInterrogative,
+                    onMoraClick = viewModel::selectMora,
+                    onPhrasePitchShift = viewModel::shiftPhrasePitch,
+                    onResetEdits = viewModel::resetMoraEdits,
                 )
+
+                if (state.fineEditMode != FineEditMode.Accent) {
+                    ElevatedCard(Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(12.dp)) {
+                            MoraFineTuner(
+                                selected = viewModel.selectedMoraInfo(),
+                                mode = state.fineEditMode,
+                                onPitchChange = viewModel::setMoraPitch,
+                                onLengthChange = viewModel::setMoraLength,
+                            )
+                        }
+                    }
+                }
             }
 
             if (showTuning) {
                 TuningCard(
-                    speed = state.speedScale,
-                    pitch = state.pitchScale,
-                    intonation = state.intonationScale,
-                    volume = state.volumeScale,
+                    state = state,
                     onSpeed = viewModel::onSpeedChange,
                     onPitch = viewModel::onPitchChange,
                     onIntonation = viewModel::onIntonationChange,
                     onVolume = viewModel::onVolumeChange,
+                    onPre = viewModel::onPrePhonemeChange,
+                    onPost = viewModel::onPostPhonemeChange,
+                    onSamplingRate = viewModel::onSamplingRateChange,
                 )
             }
 
@@ -163,10 +194,27 @@ fun EditorScreen(
                 synthesizing = state.synthesizing,
                 playing = state.playing,
                 progress = state.playbackProgress,
+                export = state.export,
                 onPlay = viewModel::play,
                 onStop = viewModel::stop,
-                onExport = { viewModel.exportWav(onExport) },
+                onSave = { showExportSheet = true },
+                onShare = {
+                    state.export.lastSaved?.let(onShare)
+                        ?: viewModel.exportWav { saved -> onShare(saved) }
+                },
             )
+
+            if (state.lastSynthesisMs != null) {
+                val ms = state.lastSynthesisMs ?: 0L
+                val seconds = state.lastAudioSeconds ?: 0.0
+                val rtf = if (seconds > 0) (ms / 1000.0) / seconds else 0.0
+                Text(
+                    text = "合成: ${ms}ms / 音声 ${String.format(Locale.JAPAN, "%.2f", seconds)}秒" +
+                        if (rtf > 0) "（実時間の ${String.format(Locale.JAPAN, "%.2f", rtf)} 倍）" else "",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
 
             // デリゲートプロパティ（by collectAsStateWithLifecycle）はスマートキャストできないため
             // ローカル変数に受けてから分岐する
@@ -186,6 +234,24 @@ fun EditorScreen(
                 modifier = Modifier.padding(bottom = 24.dp),
             )
         }
+    }
+
+    if (showExportSheet) {
+        ExportSettingsSheet(
+            export = state.export,
+            onDismiss = { showExportSheet = false },
+            onTargetChange = viewModel::onSaveTargetChange,
+            onTemplateChange = viewModel::onFileNameTemplateChange,
+            onAutoNumberChange = viewModel::onAutoNumberChange,
+            onPickFolder = onPickExportFolder,
+            onClearFolder = viewModel::clearFolder,
+            onSave = {
+                viewModel.exportWav { saved ->
+                    showExportSheet = false
+                    onSaved(exportToastMessage(saved))
+                }
+            },
+        )
     }
 
     if (state.showCredits) {
@@ -234,7 +300,7 @@ private fun VoiceSelector(
     voices: List<VoiceOption>,
     selected: VoiceOption?,
     onSelect: (VoiceOption) -> Unit,
-    ) {
+) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             voices.forEach { voice ->
@@ -257,47 +323,82 @@ private fun VoiceSelector(
 
 @Composable
 private fun TuningCard(
-    speed: Float,
-    pitch: Float,
-    intonation: Float,
-    volume: Float,
+    state: EditorUiState,
     onSpeed: (Float) -> Unit,
     onPitch: (Float) -> Unit,
     onIntonation: (Float) -> Unit,
     onVolume: (Float) -> Unit,
+    onPre: (Float) -> Unit,
+    onPost: (Float) -> Unit,
+    onSamplingRate: (Int) -> Unit,
 ) {
     ElevatedCard(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text("調整", style = MaterialTheme.typography.titleSmall)
-            SliderRow("話速", speed, 0.5f..2.0f, onSpeed) { "%.2fx".format(it) }
-            SliderRow("音高", pitch, -0.15f..0.15f, onPitch) { "%+.2f".format(it) }
-            SliderRow("抑揚", intonation, 0f..2.0f, onIntonation) { "%.2fx".format(it) }
-            SliderRow("音量", volume, 0f..2.0f, onVolume) { "%.2fx".format(it) }
+            // format が最後の引数なので、末尾ラムダではなく名前付き引数で渡す
+            SliderRow(
+                label = "話速",
+                value = state.speedScale,
+                range = 0.5f..2.0f,
+                onChange = onSpeed,
+                format = { String.format(Locale.JAPAN, "%.2fx", it) },
+            )
+            SliderRow(
+                label = "音高",
+                value = state.pitchScale,
+                range = -0.15f..0.15f,
+                onChange = onPitch,
+                format = { String.format(Locale.JAPAN, "%+.2f", it) },
+            )
+            SliderRow(
+                label = "抑揚",
+                value = state.intonationScale,
+                range = 0f..2.0f,
+                onChange = onIntonation,
+                format = { String.format(Locale.JAPAN, "%.2fx", it) },
+            )
+            SliderRow(
+                label = "音量",
+                value = state.volumeScale,
+                range = 0f..2.0f,
+                onChange = onVolume,
+                format = { String.format(Locale.JAPAN, "%.2fx", it) },
+            )
+            HorizontalDivider(Modifier.padding(vertical = 8.dp))
+            Text("無音とサンプリングレート", style = MaterialTheme.typography.labelMedium)
+            SliderRow(
+                label = "前の無音",
+                value = state.prePhonemeLength,
+                range = 0f..1.5f,
+                onChange = onPre,
+                format = { String.format(Locale.JAPAN, "%.2f 秒", it) },
+            )
+            SliderRow(
+                label = "後の無音",
+                value = state.postPhonemeLength,
+                range = 0f..1.5f,
+                onChange = onPost,
+                format = { String.format(Locale.JAPAN, "%.2f 秒", it) },
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("サンプリング", style = MaterialTheme.typography.labelLarge, modifier = Modifier.width(76.dp))
+                SingleChoiceSegmentedButtonRow {
+                    EditorViewModel.SAMPLING_RATES.forEachIndexed { index, rate ->
+                        SegmentedButton(
+                            selected = state.outputSamplingRate == rate,
+                            onClick = { onSamplingRate(rate) },
+                            shape = SegmentedButtonDefaults.itemShape(index, EditorViewModel.SAMPLING_RATES.size),
+                            label = { Text("${rate / 1000}kHz", fontSize = 11.sp) },
+                        )
+                    }
+                }
+            }
+            Text(
+                "サンプリングレートは CORE の制約で 24kHz の倍数のみ選べます。",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
-    }
-}
-
-@Composable
-private fun SliderRow(
-    label: String,
-    value: Float,
-    range: ClosedFloatingPointRange<Float>,
-    onChange: (Float) -> Unit,
-    format: (Float) -> String,
-) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(label, style = MaterialTheme.typography.labelLarge, modifier = Modifier.width(48.dp))
-        Slider(
-            value = value.coerceIn(range),
-            onValueChange = onChange,
-            valueRange = range,
-            modifier = Modifier.weight(1f),
-        )
-        Text(
-            format(value),
-            style = MaterialTheme.typography.labelSmall,
-            modifier = Modifier.width(56.dp),
-        )
     }
 }
 
@@ -307,15 +408,17 @@ private fun PlaybackBar(
     synthesizing: Boolean,
     playing: Boolean,
     progress: Float,
+    export: ExportUiState,
     onPlay: () -> Unit,
     onStop: () -> Unit,
-    onExport: () -> Unit,
+    onSave: () -> Unit,
+    onShare: () -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Button(
                 onClick = if (playing) onStop else onPlay,
-                enabled = !synthesizing,
+                enabled = !synthesizing || playing,
                 modifier = Modifier.weight(1f).height(52.dp),
             ) {
                 if (synthesizing) {
@@ -336,15 +439,34 @@ private fun PlaybackBar(
                 }
             }
             OutlinedButton(
-                onClick = onExport,
+                onClick = onSave,
+                enabled = !synthesizing && !export.saving,
+                modifier = Modifier.height(52.dp),
+            ) {
+                Icon(Icons.Default.FolderOpen, contentDescription = null)
+                Spacer(Modifier.width(8.dp))
+                Text("保存")
+            }
+            OutlinedButton(
+                onClick = onShare,
                 enabled = !synthesizing && hasWav,
                 modifier = Modifier.height(52.dp),
             ) {
                 Icon(Icons.Default.Share, contentDescription = null)
-                Spacer(Modifier.width(8.dp))
-                Text("WAV")
             }
         }
+        Text(
+            text = "保存先: ${export.targetLabel}",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
+            text = "ファイル名: ${export.preview}",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
         if (playing) {
             LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
         }

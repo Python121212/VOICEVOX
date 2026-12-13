@@ -8,15 +8,16 @@ VOICEVOX CORE を Android 上で直接呼び出す、完全オフラインの音
 │  Jetpack Compose UI                          │
 │  ├ 話者選択（キャラクター / スタイル）        │
 │  ├ テキスト入力                               │
-│  ├ アクセント句エディタ（句ごとのアクセント）   │
-│  └ 話速 / 音高 / 抑揚 / 音量スライダー        │
+│  ├ アクセント句エディタ（高さ / ピッチ / 長さ） │
+│  └ 話速 / 音高 / 抑揚 / 音量 / 無音 / 24-48kHz │
 ├──────────────────────────────────────────────┤
 │  VoicevoxEngine (singleton, 専用スレッド)      │
 │  ├ Onnxruntime  (libvoicevox_onnxruntime.so)  │
 │  ├ OpenJtalk    (open_jtalk_dic_utf_8-1.11)   │
 │  └ Synthesizer  (jp.hiroshiba.voicevoxcore)   │
 ├──────────────────────────────────────────────┤
-│  AudioTrack (PCM 16bit)  ─ 再生 / WAV 書き出し │
+│  AudioTrack (PCM 16bit) ─ キュー再生 / WAV 保存 │
+│  WavExporter (SAF フォルダ / Music / アプリ内)   │
 ├──────────────────────────────────────────────┤
 │  ModelRepository                             │
 │  └ 初回起動時に VVM を選択ダウンロード         │
@@ -320,7 +321,13 @@ android/
 
 ## 既知の制限
 
-- 合成は CPU のみ（NNAPI / GPU は未対応）。ミドルレンジ端末で 1 文 1〜3 秒程度。
+- 合成は実質 CPU。`accelerationMode(AUTO)` を指定しているので GPU/NNAPI があれば使われるが、
+  Android 向け配布バイナリは CPU 推論が基本。ミドルレンジ端末で 1 文 1〜2 秒程度。
+- ストリーミング合成は VVM の形式（vvm_format_version 2 以降）に依存する。
+  古い VVM では `createAudioFeature` が失敗する可能性があるため、失敗時は
+  通常の `synthesis` にフォールバックする実装にしている（エラー時は再生ボタンからやり直せる）。
+- ピッチ・音素長の手動編集は「合成のたびに効く」が、テキストを変えると解析し直しになり
+  編集内容は失われる（VOICEVOX エディタと同じ挙動）。
 - 歌唱音声合成（ソング）は未実装。`s0.vvm` + `createSingFrameAudioQuery` で拡張可能。
 - ユーザー辞書（`UserDict`）は未実装。読みが意図と違う場合はアクセント句エディタで調整してください。
 - バックグラウンド再生・通知は未実装（フォアグラウンドサービス化は今後の課題）。

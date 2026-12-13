@@ -118,6 +118,34 @@ object Wav {
             .apply { setVolume(AudioTrack.getMaxVolume().coerceAtMost(1.0f)) }
     }
 
+    /**
+     * 16bit PCM 用の WAV ヘッダ（44 バイト）を組み立てる。
+     *
+     * ストリーミング合成では「先にヘッダだけ作って再生を始め、PCM を後から積む」ので、
+     * 全体サイズが分からない状態でも正しいヘッダを用意できるようにしておく。
+     * （再生時はヘッダを [pcm] で捨てるのでサイズが 0 でも問題ない）
+     */
+    fun header(sampleRate: Int, channels: Int, dataSize: Int): ByteArray {
+        val bitsPerSample = 16
+        val blockAlign = channels * bitsPerSample / 8
+        val byteRate = sampleRate * blockAlign
+        val buf = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
+        buf.put("RIFF".toByteArray(Charsets.US_ASCII))
+        buf.putInt(36 + dataSize)
+        buf.put("WAVE".toByteArray(Charsets.US_ASCII))
+        buf.put("fmt ".toByteArray(Charsets.US_ASCII))
+        buf.putInt(16) // fmt チャンクサイズ
+        buf.putShort(1) // PCM
+        buf.putShort(channels.toShort())
+        buf.putInt(sampleRate)
+        buf.putInt(byteRate)
+        buf.putShort(blockAlign.toShort())
+        buf.putShort(bitsPerSample.toShort())
+        buf.put("data".toByteArray(Charsets.US_ASCII))
+        buf.putInt(dataSize)
+        return buf.array()
+    }
+
     /** 生成した WAV を他アプリへ共有するためのファイル名（クレジット表記を含める）。 */
     fun suggestedFileName(characterName: String, styleName: String): String =
         "voicevox_${characterName}_${styleName}.wav"

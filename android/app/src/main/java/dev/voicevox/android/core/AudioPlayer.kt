@@ -1,6 +1,10 @@
 package dev.voicevox.android.core
 
+import android.media.AudioTrack
 import android.util.Log
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -9,34 +13,55 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * WAV を [android.media.AudioTrack] でストリーミング再生する。
+ * PCM（16bit）を [AudioTrack] で再生する。
  *
- * 再生位置を UI に反映するため、[progress] を 100ms 間隔で更新する。
- * 再生・停止は繰り返し呼ばれる前提なので、常に前回の再生を止めてから始める。
+ * 2 通りの使い方がある:
+ * - [play] : 完成した WAV を一括で流す（従来からある経路）。
+ * - [startStream] / [enqueue] / [endStream] : 合成が終わったチャンクから順に流す。
+ *   長文でも「押してから鳴るまで」が短くなる。
+ *
+ * キュー方式にしたのは、合成側（推論スレッド）と再生側（IO スレッド）を
+ * 完全に分離するため。合成が遅れても音が途切れず、逆に再生が詰まっても合成は進む。
  */
 class AudioPlayer(private val scope: CoroutineScope) {
 
     companion object {
         private const val TAG = "AudioPlayer"
+
+        /** 合成側が詰まったときに待つ上限。超えたら「合成が止まった」とみなす。 */
+        private const val ENQUEUE_TIMEOUT_MS = 30_000L
     }
 
-    /** 再生位置 0.0〜1.0（UI バインディング用）。 */
+    /** 再生位置 0.0〜1.0（[expectedBytes] が分かっているときのみ進む）。 */
+    @Volatile
     var progress: Float = 0f
         private set
 
+    @Volatile
     var isPlaying: Boolean = false
         private set
 
     private var job: Job? = null
-    private var track: android.media.AudioTrack? = null
+    private var track: AudioTrack? = null
 
-    /** 再生終了時に呼ぶフック（進捗ポーリングの停止など）。 */
+    /** 書き込み待ちの PCM チャンク。`null` は終端マーカー。 */
+    private val queue = LinkedBlockingQueue<ByteArray?>()
+
+    /** 全体のバイト数（進捗表示用）。ストリーミングでは合成前に分かることが多い。 */
+    @Volatile
+    private var expectedBytes: Int = 0
+
+    /** 終了時に呼ぶフック。 */
+    @Volatile
     private var onFinishHook: (() -> Unit)? = null
 
-    /** WAV を再生する。前回の再生は停止する。 */
+    /** 現在のセッション ID。[stop] 後に古いセッションのフックが走るのを防ぐ。 */
+    @Volatile
+    private var sessionId: Int = 0
+
+    /** 再生終了時に呼ぶフック（進捗ポーリングの停止など）。 */
     fun play(wav: ByteArray, onFinished: () -> Unit = {}) {
         stop()
-        onFinishHook = onFinished
         val format = Wav.parseFormat(wav)
         if (format == null) {
             Log.e(TAG, "Cannot parse WAV")
@@ -44,7 +69,28 @@ class AudioPlayer(private val scope: CoroutineScope) {
             return
         }
         val pcm = Wav.pcm(wav)
-        val totalBytes = pcm.size.coerceAtLeast(1)
+        startStream(format, expected = pcm.size, onFinished = onFinished)
+        enqueue(pcm)
+        endStream()
+    }
+
+    /**
+     * ストリーミング再生を開始する。
+     *
+     * @param expected 全体のバイト数（分からなければ 0。進捗は進まない）
+     */
+    fun startStream(
+        format: Wav.Format,
+        expected: Int = 0,
+        onFinished: () -> Unit = {},
+    ) {
+        stop()
+        sessionId++
+        val session = sessionId
+        expectedBytes = expected
+        onFinishHook = onFinished
+        queue.clear()
+
         val audioTrack = Wav.newAudioTrack(format)
         track = audioTrack
         isPlaying = true
@@ -52,29 +98,35 @@ class AudioPlayer(private val scope: CoroutineScope) {
 
         job =
             scope.launch {
+                var written = 0
                 try {
                     withContext(Dispatchers.IO) {
                         audioTrack.play()
-                        // 20ms 分ずつ書き込む（小さいとオーバーヘッド、大きいと停止が遅れる）
-                        val chunk = (format.sampleRate * format.channels * 2 / 50).coerceAtLeast(2048)
-                        var written = 0
-                        while (written < pcm.size) {
-                            val end = minOf(written + chunk, pcm.size)
-                            val count = audioTrack.write(pcm, written, end - written)
-                            if (count <= 0) break
-                            written += count
-                            progress = written.toFloat() / totalBytes
+                        while (isActive) {
+                            val chunk = queue.poll(500, TimeUnit.MILLISECONDS) ?: continue
+                            if (chunk == null) break // 終端
+                            var offset = 0
+                            while (offset < chunk.size && isActive) {
+                                val count = audioTrack.write(chunk, offset, chunk.size - offset)
+                                if (count <= 0) break
+                                offset += count
+                                written += count
+                                if (expectedBytes > 0) {
+                                    progress =
+                                        (written.toFloat() / expectedBytes).coerceIn(0f, 1f)
+                                }
+                            }
                         }
                     }
-                    // 書き込み後、再生バッファが空になるまで待つ
+                    // 書き込み完了後、バッファが吐き切られるまで待つ
                     waitForDrain(audioTrack, format)
                 } catch (e: Exception) {
                     Log.w(TAG, "Playback aborted", e)
                 } finally {
                     runCatching { audioTrack.stop() }
                     runCatching { audioTrack.release() }
-                    // キャンセル（stop()）後はフックを呼ばない。呼ぶと状態を上書きしてしまう。
-                    if (isActive) {
+                    // stop() でセッションが変わっていたら状態を触らない（上書き防止）
+                    if (isActive && sessionId == session) {
                         track = null
                         isPlaying = false
                         progress = 0f
@@ -85,10 +137,47 @@ class AudioPlayer(private val scope: CoroutineScope) {
             }
     }
 
-    private suspend fun waitForDrain(
-        audioTrack: android.media.AudioTrack,
-        format: Wav.Format,
-    ) {
+    /**
+     * PCM を再生キューへ積む。満杯なら少し待つ（合成側をブロックしてよい場面のみ）。
+     *
+     * @return 積めたら true。停止済みなら false。
+     */
+    fun enqueue(pcm: ByteArray): Boolean {
+        if (!isPlaying) return false
+        if (pcm.isEmpty()) return true
+        return try {
+            // キューが詰まっている＝再生が追いついていない。少しだけ待つ。
+            var waited = 0L
+            while (queue.size > 64 && waited < ENQUEUE_TIMEOUT_MS) {
+                Thread.sleep(10)
+                waited += 10
+                if (!isPlaying) return false
+            }
+            queue.put(pcm)
+            true
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            false
+        }
+    }
+
+    /** もう積まないことを伝える（再生は積まれた分を流し切ってから終わる）。 */
+    fun endStream() {
+        queue.offer(null)
+    }
+
+    /**
+     * PCM をまとめて再生する（旧 API。互換のため残す）。
+     */
+    fun playSegments(format: Wav.Format, segments: List<ByteArray>) {
+        if (segments.isEmpty()) return
+        stop()
+        startStream(format, expected = segments.sumOf { it.size })
+        segments.forEach { enqueue(it) }
+        endStream()
+    }
+
+    private suspend fun waitForDrain(audioTrack: AudioTrack, format: Wav.Format) {
         // AudioTrack には「残り再生時間」の API が無いので、バッファ分だけ待つ
         val bufferSeconds =
             (audioTrack.bufferSizeInFrames.toDouble() / format.sampleRate).coerceAtLeast(0.05)
@@ -97,13 +186,15 @@ class AudioPlayer(private val scope: CoroutineScope) {
 
     /** 再生中のフォアグラウンド保証用（将来のサービス化で使う）。 */
     @Suppress("unused")
-    fun currentTrack(): android.media.AudioTrack? = track
+    fun currentTrack(): AudioTrack? = track
 
     /** 再生停止。 */
     fun stop() {
+        sessionId++
         onFinishHook = null
         job?.cancel()
         job = null
+        queue.clear()
         runCatching { track?.pause() }
         runCatching { track?.flush() }
         runCatching { track?.release() }
@@ -112,32 +203,6 @@ class AudioPlayer(private val scope: CoroutineScope) {
         progress = 0f
     }
 
-    /**
-     * PCM を順に再生する（将来の低遅延ストリーミング用）。
-     * `synthesis()` は全体を返すため現状は未使用だが、C API の `render` に差し替える土台。
-     */
-    fun playSegments(format: Wav.Format, segments: List<ByteArray>) {
-        stop()
-        if (segments.isEmpty()) return
-        isPlaying = true
-        job =
-            scope.launch {
-                val audioTrack = Wav.newAudioTrack(format)
-                track = audioTrack
-                try {
-                    withContext(Dispatchers.IO) {
-                        audioTrack.play()
-                        segments.forEach { audioTrack.write(it, 0, it.size) }
-                    }
-                    waitForDrain(audioTrack, format)
-                } finally {
-                    runCatching { audioTrack.stop() }
-                    runCatching { audioTrack.release() }
-                    track = null
-                    isPlaying = false
-                    onFinishHook?.invoke()
-                    onFinishHook = null
-                }
-            }
-    }
+    /** 再生中かどうか（合成ループの中断判定に使う）。 */
+    fun isActive(): Boolean = isPlaying
 }

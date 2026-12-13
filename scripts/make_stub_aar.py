@@ -184,7 +184,12 @@ public final class Synthesizer {
   public void unloadVoiceModel(UUID id) {}
   public AudioQuery createAudioQuery(String t, int s) throws RunModelException { return null; }
   public List<AccentPhrase> replaceMoraData(List<AccentPhrase> p, int s) throws RunModelException { return null; }
+  public List<AccentPhrase> replacePhonemeLength(List<AccentPhrase> p, int s) throws RunModelException { return null; }
+  public List<AccentPhrase> replaceMoraPitch(List<AccentPhrase> p, int s) throws RunModelException { return null; }
   public SynthesisConfigurator synthesis(AudioQuery q, int s) { return null; }
+  public CreateAudioFeatureConfigurator createAudioFeature(AudioQuery q, int s) { return null; }
+  public byte[] render(AudioFeature.Slice s) throws RunModelException { return null; }
+  public byte[] render(AudioFeature f) throws RunModelException { return null; }
   public TtsConfigurator tts(String t, int s) { return null; }
   public static Builder builder(Onnxruntime o, OpenJtalk j) { return null; }
   public static final class Builder {
@@ -200,6 +205,10 @@ public final class Synthesizer {
   public final class SynthesisConfigurator {
     public SynthesisConfigurator interrogativeUpspeak(boolean b) { return this; }
     public byte[] perform() throws RunModelException { return null; }
+  }
+  public final class CreateAudioFeatureConfigurator {
+    public CreateAudioFeatureConfigurator interrogativeUpspeak(boolean b) { return this; }
+    public AudioFeature perform() throws RunModelException { return null; }
   }
   public final class TtsConfigurator {
     public TtsConfigurator interrogativeUpspeak(boolean b) { return this; }

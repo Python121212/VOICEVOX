@@ -8,13 +8,18 @@ import androidx.lifecycle.viewModelScope
 import dev.voicevox.android.core.AudioPlayer
 import dev.voicevox.android.core.CharacterInfo
 import dev.voicevox.android.core.ModelRepository
+import dev.voicevox.android.core.SaveTarget
+import dev.voicevox.android.core.SavedAudio
 import dev.voicevox.android.core.VoiceModelCatalog
 import dev.voicevox.android.core.VoicevoxEngine
 import dev.voicevox.android.core.Wav
-import java.io.File
+import dev.voicevox.android.core.WavExportSettings
+import dev.voicevox.android.core.WavExportSettingsStore
+import dev.voicevox.android.core.WavExporter
+import java.io.ByteArrayOutputStream
+import java.util.concurrent.atomic.AtomicBoolean
 import jp.hiroshiba.voicevoxcore.AccentPhrase
 import jp.hiroshiba.voicevoxcore.AudioQuery
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -23,7 +28,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 /** 初期表示するテキスト。 */
 private const val DEFAULT_TEXT = "こんにちは。VOICEVOXのAndroid版へようこそ。"
@@ -40,15 +44,45 @@ data class VoiceOption(
     val label: String get() = "$characterName（$styleName）"
 }
 
+/** 1 拍分の UI 表現。 */
+data class MoraUi(
+    val text: String,
+    val consonant: String?,
+    val vowel: String?,
+    /**
+     * `consonantLength` / `pitch` は `null` を取りうる（無音の拍など）ので、
+     * UI では「未定義」を表現できるよう nullable のまま持つ。
+     */
+    val consonantLength: Double?,
+    val vowelLength: Double,
+    val pitch: Double,
+) {
+    /** 音素の長さ＝子音 + 母音（ミリ秒）。UI のスライダーはこれ 1 本で扱う。 */
+    val totalLengthMs: Double get() = ((consonantLength ?: 0.0) + vowelLength) * 1000.0
+}
+
 /** アクセント句 1 つ分の UI 表現。 */
 data class PhraseUi(
     val index: Int,
-    val moras: List<String>,
+    val moras: List<MoraUi>,
     val accent: Int,
     val isInterrogative: Boolean,
+    val pauseMora: MoraUi? = null,
 ) {
     /** どの拍が高いか（`AccentPhrase.accent` は 1 始まり）。 */
     fun accentMarks(): List<Boolean> = moras.indices.map { it < accent }
+}
+
+/** 音高（ピッチ）の編集単位。 */
+enum class FineEditMode {
+    /** 拍の高さ（H / L）をタップで切り替える。 */
+    Accent,
+
+    /** 拍ごとのピッチをスライダーで動かす（Hz）。 */
+    Pitch,
+
+    /** 拍ごとの長さをスライダーで動かす（ミリ秒）。 */
+    Length,
 }
 
 enum class EditorPhase {
@@ -65,6 +99,25 @@ enum class EditorPhase {
     Failed,
 }
 
+/** 書き出し設定の UI 状態。 */
+data class ExportUiState(
+    val settings: WavExportSettings = WavExportSettings(),
+    /** 実際に保存されるファイル名のプレビュー。 */
+    val preview: String = "",
+    /** 直前の保存結果（トーストと共有シートに使う）。 */
+    val lastSaved: SavedAudio? = null,
+    val saving: Boolean = false,
+) {
+    /** 保存先の表示用ラベル。 */
+    val targetLabel: String
+        get() =
+            when (settings.effectiveTarget()) {
+                SaveTarget.Folder -> "フォルダ: ${settings.folderLabel ?: "未選択"}"
+                SaveTarget.Music -> "Music/VOICEVOX"
+                SaveTarget.AppStorage -> "アプリ専用領域"
+            }
+}
+
 data class EditorUiState(
     val phase: EditorPhase = EditorPhase.Initializing,
     val errorMessage: String? = null,
@@ -75,33 +128,59 @@ data class EditorUiState(
     val pitchScale: Float = 0.0f,
     val intonationScale: Float = 1.0f,
     val volumeScale: Float = 1.0f,
+    /** 音声の前後の無音（秒）。 */
+    val prePhonemeLength: Float = 0.1f,
+    val postPhonemeLength: Float = 0.1f,
+    /** 出力サンプリングレート。CORE は 24000 の倍数のみ受け付ける。 */
+    val outputSamplingRate: Int = 24000,
     val phrases: List<PhraseUi> = emptyList(),
     val analyzing: Boolean = false,
     val synthesizing: Boolean = false,
+    /** 最初の音が出るまでの待ちか（ストリーミング）。 */
+    val streaming: Boolean = false,
     val playing: Boolean = false,
     val playbackProgress: Float = 0f,
+    /** 直近の合成にかかった時間（ミリ秒）。高速化の効果が分かるように表示する。 */
+    val lastSynthesisMs: Long? = null,
+    val lastAudioSeconds: Double? = null,
+    val fineEditMode: FineEditMode = FineEditMode.Accent,
+    /** 選択中の拍（`句index:拍index`）。ピッチ・長さの微調整に使う。 */
+    val selectedMora: Pair<Int, Int>? = null,
+    /** 音素長・ピッチを手で動かしたか（コアの再計算で消えるため表示に出す）。 */
+    val moraEdited: Boolean = false,
     /** 合成済みの WAV があり、書き出しできるか。 */
     val hasWav: Boolean = false,
     val showCredits: Boolean = false,
+    val export: ExportUiState = ExportUiState(),
 )
 
 /**
  * エディタ画面の状態管理。
  *
- * - 合成は必ず [VoicevoxEngine] の専用スレッド上で行う（[viewModelScope] から suspend で呼ぶ）。
- * - テキスト変更はデバウンスしてからアクセント解析する（1 文字ごとに推論しない）。
- * - スライダーは合成直前に [AudioQuery] へ流し込む（解析のやり直しは不要）。
+ * 設計の要点:
+ * - **編集（アクセント / ピッチ / 長さ）は推論を呼ばずに手元のデータへ直接書く。**
+ *   UI は即座に反映され、音は「再生」を押したときに初めて合成される。
+ *   これによりスライダーを動かすたびに数秒待たされることがなくなる（体感速度の要）。
+ * - コアの再計算（`replaceMoraData`）は「アクセントを変えたとき」と
+ *   「音素長を変えたとき」だけ、必要な範囲に絞って呼ぶ。
+ * - 合成はストリーミング（`createAudioFeature` + `render`）で行い、
+ *   最初のチャンクができた時点で再生を始める。
  */
 class EditorViewModel(app: Application) : AndroidViewModel(app) {
 
     companion object {
         private const val TAG = "EditorViewModel"
         private const val PROGRESS_INTERVAL_MS = 120L
+
+        /** 選べるサンプリングレート（CORE の制約: 24000 の倍数）。 */
+        val SAMPLING_RATES = listOf(24000, 48000)
     }
 
     private val engine = VoicevoxEngine.get(app)
     private val repository = ModelRepository(app)
     private val player = AudioPlayer(viewModelScope)
+    private val exportStore = WavExportSettingsStore(app)
+    private val exporter = WavExporter(app)
 
     private val _state = MutableStateFlow(EditorUiState())
     val state: StateFlow<EditorUiState> = _state.asStateFlow()
@@ -111,20 +190,24 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---- 内部状態（UI に出さないもの）
 
-    /** コアが返すアクセント句（編集対象の実体）。 */
+    /** コアが返すアクセント句（編集対象の実体）。UI の表示はこれを元に作る。 */
     private var accentPhrases: List<AccentPhrase> = emptyList()
 
     /** 現在のクエリ。スライダーの値は合成直前にここへ反映する。 */
     private var audioQuery: AudioQuery? = null
 
-    /** 直近の合成結果。テキスト・話者・スライダーが変わったら破棄する。 */
+    /** 直近の合成結果（完成した WAV）。 */
     private var pendingWav: ByteArray? = null
+
+    /** 合成中のキャンセルフラグ。 */
+    private val synthCancel = AtomicBoolean(false)
 
     private var analyzeJob: Job? = null
     private var progressJob: Job? = null
     private var currentModel: String? = null
 
     init {
+        refreshExportPreview()
         bootstrap()
     }
 
@@ -180,6 +263,8 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
                 errorMessage = null,
                 hasWav = false,
                 phrases = emptyList(),
+                selectedMora = null,
+                moraEdited = false,
             )
         }
         analyze(_state.value.text)
@@ -216,7 +301,15 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         if (option == _state.value.selectedVoice) return
         stop()
         pendingWav = null
-        _state.update { it.copy(selectedVoice = option, phrases = emptyList(), hasWav = false) }
+        _state.update {
+            it.copy(
+                selectedVoice = option,
+                phrases = emptyList(),
+                hasWav = false,
+                selectedMora = null,
+                moraEdited = false,
+            )
+        }
         viewModelScope.launch { analyze(_state.value.text) }
     }
 
@@ -226,7 +319,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             audioQuery = null
             accentPhrases = emptyList()
             pendingWav = null
-            _state.update { it.copy(phrases = emptyList(), hasWav = false) }
+            _state.update { it.copy(phrases = emptyList(), hasWav = false, selectedMora = null) }
             return
         }
         _state.update { it.copy(analyzing = true) }
@@ -241,8 +334,11 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
                     phrases = accentPhrases.mapIndexed { i, p -> toPhraseUi(i, p) },
                     hasWav = false,
                     errorMessage = null,
+                    selectedMora = null,
+                    moraEdited = false,
                 )
             }
+            refreshExportPreview()
         } catch (e: Throwable) {
             Log.e(TAG, "analyze failed", e)
             _state.update { it.copy(analyzing = false, errorMessage = e.message) }
@@ -252,9 +348,30 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     private fun toPhraseUi(index: Int, phrase: AccentPhrase): PhraseUi =
         PhraseUi(
             index = index,
-            moras = phrase.moras.map { it.text?.takeIf { t -> t.isNotEmpty() } ?: "?" },
+            moras =
+                phrase.moras.map { mora ->
+                    MoraUi(
+                        text = mora.text?.takeIf { it.isNotEmpty() } ?: "?",
+                        consonant = mora.consonant,
+                        vowel = mora.vowel,
+                        consonantLength = mora.consonantLength,
+                        vowelLength = mora.vowelLength,
+                        pitch = mora.pitch,
+                    )
+                },
             accent = phrase.accent,
             isInterrogative = phrase.isInterrogative,
+            pauseMora = phrase.pauseMora?.let { toMoraUi(it) },
+        )
+
+    private fun toMoraUi(mora: jp.hiroshiba.voicevoxcore.Mora): MoraUi =
+        MoraUi(
+            text = mora.text?.takeIf { it.isNotEmpty() } ?: "?",
+            consonant = mora.consonant,
+            vowel = mora.vowel,
+            consonantLength = mora.consonantLength,
+            vowelLength = mora.vowelLength,
+            pitch = mora.pitch,
         )
 
     // ------------------------------------------------------------------ アクセント編集
@@ -274,7 +391,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
                 hasWav = false,
             )
         }
-        recalculate()
+        recalculateMoraData()
     }
 
     /** 疑問文の語尾上げを切り替える。 */
@@ -293,26 +410,211 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
                     },
             )
         }
-        recalculate()
+        recalculateMoraData()
     }
 
-    /** 編集後に音素長・音高をコアに再計算させる（ENGINE の `/accent_phrases` 相当）。 */
-    private fun recalculate() {
+    /** 拍をタップして H / L を切り替える（[FineEditMode.Accent] の操作）。 */
+    fun toggleMoraAccent(phraseIndex: Int, moraIndex: Int) {
+        // 「この拍まで高い」= accent を moraIndex + 1 に設定するのと同じ
+        val phrase = accentPhrases.getOrNull(phraseIndex) ?: return
+        val target = moraIndex + 1
+        val newAccent = if (phrase.accent == target) 1 else target
+        val delta = newAccent - phrase.accent
+        if (delta != 0 && engine.shiftAccent(phrase, delta)) {
+            pendingWav = null
+            _state.update { s ->
+                s.copy(
+                    phrases =
+                        s.phrases.map {
+                            if (it.index == phraseIndex) it.copy(accent = phrase.accent) else it
+                        },
+                    hasWav = false,
+                )
+            }
+            recalculateMoraData()
+        }
+    }
+
+    /**
+     * アクセントを変えたときの再計算。
+     *
+     * 以前は `replaceMoraData` を毎回呼んでいたが、これは音高と音素長の両方を
+     * 初期化してしまう（手で動かしたピッチ・長さが消える）。そこで
+     * 「音素長 → 音高」を個別に呼んで、意図した範囲だけ更新する。
+     */
+    private fun recalculateMoraData() {
+        val voice = _state.value.selectedVoice ?: return
+        val edited = _state.value.moraEdited
+        viewModelScope.launch {
+            try {
+                val recalculated =
+                    if (edited) {
+                        // 手動編集を尊重: 音素長だけコアに合わせて取り直す
+                        engine.replacePhonemeLength(accentPhrases, voice.styleId)
+                    } else {
+                        engine.replaceMoraData(accentPhrases, voice.styleId)
+                    }
+                applyRecalculated(recalculated)
+            } catch (e: Throwable) {
+                Log.e(TAG, "recalculate failed", e)
+                _state.update { it.copy(errorMessage = e.message) }
+            }
+        }
+    }
+
+    private fun applyRecalculated(recalculated: List<AccentPhrase>) {
+        accentPhrases = recalculated
+        audioQuery =
+            audioQuery?.let { query ->
+                query.accentPhrases = recalculated
+                query
+            } ?: AudioQuery.fromAccentPhrases(recalculated)
+        pendingWav = null
+        _state.update { s ->
+            s.copy(
+                phrases = accentPhrases.mapIndexed { i, p -> toPhraseUi(i, p) },
+                hasWav = false,
+            )
+        }
+    }
+
+    // ------------------------------------------------------------------ ピッチ・音素長の微調整
+
+    fun setFineEditMode(mode: FineEditMode) = _state.update { it.copy(fineEditMode = mode) }
+
+    fun selectMora(phraseIndex: Int, moraIndex: Int) {
+        val current = _state.value.selectedMora
+        val next = phraseIndex to moraIndex
+        _state.update { it.copy(selectedMora = if (current == next) null else next) }
+    }
+
+    /** 選択中の拍、無ければ null。 */
+    fun selectedMoraInfo(): Triple<Int, Int, MoraUi>? {
+        val (phraseIndex, moraIndex) = _state.value.selectedMora ?: return null
+        val mora = accentPhrases.getOrNull(phraseIndex)?.moras?.getOrNull(moraIndex) ?: return null
+        return Triple(phraseIndex, moraIndex, toMoraUi(mora))
+    }
+
+    /**
+     * 選択中の拍のピッチを Hz で設定する（推論なし・即時反映）。
+     *
+     * コアは合成時にモーラの `pitch` をそのまま使うので、ここで書き換えれば
+     * 次回の合成に反映される。intonationScale とは独立に効く。
+     */
+    fun setMoraPitch(hz: Float) {
+        val (phraseIndex, moraIndex, _) = selectedMoraInfo() ?: return
+        val mora = accentPhrases[phraseIndex].moras[moraIndex]
+        mora.pitch = hz.toDouble()
+        pendingWav = null
+        _state.update { s ->
+            s.copy(
+                phrases =
+                    s.phrases.map {
+                        if (it.index != phraseIndex) {
+                            it
+                        } else {
+                            it.copy(
+                                moras =
+                                    it.moras.mapIndexed { i, m ->
+                                        if (i == moraIndex) m.copy(pitch = hz.toDouble()) else m
+                                    },
+                            )
+                        }
+                    },
+                hasWav = false,
+                moraEdited = true,
+            )
+        }
+    }
+
+    /**
+     * 選択中の拍の音素長をミリ秒で設定する（推論なし・即時反映）。
+     *
+     * 子音がある拍（か・さ・た…）は子音と母音の比率を保ったまま配分する。
+     */
+    fun setMoraLength(ms: Float) {
+        val (phraseIndex, moraIndex, _) = selectedMoraInfo() ?: return
+        val mora = accentPhrases[phraseIndex].moras[moraIndex]
+        val seconds = (ms / 1000.0).coerceIn(0.02, 1.5)
+        val consonant = mora.consonantLength
+        if (consonant == null) {
+            mora.vowelLength = seconds
+        } else {
+            val ratio = (consonant / ((consonant + mora.vowelLength).coerceAtLeast(1e-6)))
+                .coerceIn(0.1, 0.9)
+            mora.consonantLength = seconds * ratio
+            mora.vowelLength = seconds * (1 - ratio)
+        }
+        pendingWav = null
+        _state.update { s ->
+            s.copy(
+                phrases =
+                    s.phrases.map {
+                        if (it.index != phraseIndex) {
+                            it
+                        } else {
+                            it.copy(
+                                moras =
+                                    it.moras.mapIndexed { i, m ->
+                                        if (i == moraIndex) {
+                                            m.copy(
+                                                consonantLength = mora.consonantLength,
+                                                vowelLength = mora.vowelLength,
+                                            )
+                                        } else {
+                                            m
+                                        }
+                                    },
+                            )
+                        }
+                    },
+                hasWav = false,
+                moraEdited = true,
+            )
+        }
+    }
+
+    /** 拍のピッチを ±delta Hz 動かす（スライダー補助）。 */
+    fun nudgeMoraPitch(delta: Float) {
+        val (_, _, ui) = selectedMoraInfo() ?: return
+        setMoraPitch((ui.pitch + delta).toFloat().coerceIn(20f, 1200f))
+    }
+
+    /** 選択中の句全体のピッチを上下させる（まとめて動かしたいとき）。 */
+    fun shiftPhrasePitch(phraseIndex: Int, deltaHz: Float) {
+        val phrase = accentPhrases.getOrNull(phraseIndex) ?: return
+        phrase.moras.forEach { mora ->
+            mora.pitch = (mora.pitch + deltaHz).coerceIn(20.0, 1200.0)
+        }
+        pendingWav = null
+        _state.update { s ->
+            s.copy(
+                phrases =
+                    s.phrases.map {
+                        if (it.index != phraseIndex) {
+                            it
+                        } else {
+                            it.copy(
+                                moras = it.moras.map { m -> m.copy(pitch = (m.pitch + deltaHz).coerceAtLeast(20.0)) },
+                            )
+                        }
+                    },
+                hasWav = false,
+                moraEdited = true,
+            )
+        }
+    }
+
+    /** 手動編集を破棄してコアの推定値に戻す。 */
+    fun resetMoraEdits() {
         val voice = _state.value.selectedVoice ?: return
         viewModelScope.launch {
             try {
-                val rebuilt = engine.rebuildQuery(accentPhrases, voice.styleId)
-                audioQuery = rebuilt
-                accentPhrases = rebuilt.accentPhrases
-                pendingWav = null
-                _state.update { s ->
-                    s.copy(
-                        phrases = accentPhrases.mapIndexed { i, p -> toPhraseUi(i, p) },
-                        hasWav = false,
-                    )
-                }
+                val recalculated = engine.replaceMoraData(accentPhrases, voice.styleId)
+                _state.update { it.copy(moraEdited = false) }
+                applyRecalculated(recalculated)
             } catch (e: Throwable) {
-                Log.e(TAG, "rebuildQuery failed", e)
+                Log.e(TAG, "resetMoraEdits failed", e)
                 _state.update { it.copy(errorMessage = e.message) }
             }
         }
@@ -329,6 +631,13 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
 
     fun onVolumeChange(value: Float) = updateScale { it.copy(volumeScale = value) }
 
+    fun onPrePhonemeChange(value: Float) = updateScale { it.copy(prePhonemeLength = value) }
+
+    fun onPostPhonemeChange(value: Float) = updateScale { it.copy(postPhonemeLength = value) }
+
+    fun onSamplingRateChange(value: Int) =
+        updateScale { it.copy(outputSamplingRate = value.coerceIn(24000, 48000)) }
+
     private fun updateScale(block: (EditorUiState) -> EditorUiState) {
         pendingWav = null
         _state.update { block(it).copy(hasWav = false) }
@@ -336,32 +645,164 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
 
     // ------------------------------------------------------------------ 再生
 
+    /**
+     * 合成して再生する。
+     *
+     * ストリーミング: `AudioFeature` を作ったら 28 フレーム（約 0.3 秒）ずつ `render` し、
+     * 出来た分から [AudioPlayer] に積む。1 チャンク目が届いた瞬間に音が出始めるので、
+     * 長文でも待ち時間が短い。合成が全部終わると WAV として書き出し用に保持する。
+     */
     fun play() {
         val voice = _state.value.selectedVoice ?: return
         if (_state.value.synthesizing) return
-        _state.update { it.copy(synthesizing = true, errorMessage = null) }
+        val startedAt = System.nanoTime()
+        _state.update { it.copy(synthesizing = true, streaming = true, errorMessage = null) }
+        synthCancel.set(false)
         viewModelScope.launch {
             try {
                 val query = audioQuery ?: engine.createAudioQuery(_state.value.text, voice.styleId)
                 audioQuery = query
                 applyScales(query)
-                val wav = engine.synthesize(query, voice.styleId)
+                query.validate()
+
+                val rate = query.outputSamplingRate.takeIf { it > 0 } ?: 24000
+                val channels = if (query.outputStereo) 2 else 1
+                val format = Wav.Format(rate, channels, 16, 0, 44)
+                val chunks = ArrayList<ByteArray>()
+                val expectedBytes = estimateBytes(query, rate, channels)
+
+                try {
+                    streamInto(query, voice, format, expectedBytes, chunks) {
+                        _state.update {
+                            it.copy(
+                                synthesizing = false,
+                                streaming = false,
+                                playing = true,
+                                playbackProgress = 0f,
+                            )
+                        }
+                        startProgressPolling()
+                    }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    // 古い VVM（vvm_format_version 1）では createAudioFeature が使えない。
+                    // その場合は従来の一括合成にフォールバックし、少なくとも音は出す。
+                    Log.w(TAG, "streaming failed; falling back to one-shot synthesis", e)
+                    player.stop()
+                    _state.update { it.copy(playing = false, playbackProgress = 0f) }
+                    val wav = engine.synthesize(query, voice.styleId)
+                    pendingWav = wav
+                    val elapsed = (System.nanoTime() - startedAt) / 1_000_000
+                    _state.update {
+                        it.copy(
+                            synthesizing = false,
+                            streaming = false,
+                            hasWav = true,
+                            lastSynthesisMs = elapsed,
+                            lastAudioSeconds =
+                                Wav.parseFormat(wav)?.let { Wav.durationSeconds(it) } ?: 0.0,
+                        )
+                    }
+                    player.play(wav) {
+                        _state.update { it.copy(playing = false, playbackProgress = 0f) }
+                    }
+                    _state.update { it.copy(playing = true) }
+                    startProgressPolling()
+                    refreshExportPreview()
+                    return@launch
+                }
+                player.endStream()
+
+                val pcmBytes = concat(chunks)
+                val wav =
+                    ByteArrayOutputStream(pcmBytes.size + 44)
+                        .apply {
+                            write(Wav.header(rate, channels, pcmBytes.size))
+                            write(pcmBytes)
+                        }
+                        .toByteArray()
                 pendingWav = wav
-                _state.update { it.copy(synthesizing = false, hasWav = true) }
-                startPlayback(wav)
+
+                val elapsed = (System.nanoTime() - startedAt) / 1_000_000
+                val seconds = pcmBytes.size.toDouble() / (rate * channels * 2).coerceAtLeast(1)
+                _state.update {
+                    it.copy(
+                        synthesizing = false,
+                        streaming = false,
+                        hasWav = true,
+                        lastSynthesisMs = elapsed,
+                        lastAudioSeconds = seconds,
+                    )
+                }
+                refreshExportPreview()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                Log.i(TAG, "synthesis cancelled")
+                _state.update { it.copy(synthesizing = false, streaming = false) }
             } catch (e: Throwable) {
                 Log.e(TAG, "synthesis failed", e)
-                _state.update { it.copy(synthesizing = false, errorMessage = e.message) }
+                player.stop()
+                _state.update {
+                    it.copy(
+                        synthesizing = false,
+                        streaming = false,
+                        playing = false,
+                        errorMessage = e.message,
+                    )
+                }
             }
         }
     }
 
-    private fun startPlayback(wav: ByteArray) {
-        player.play(wav) {
-            _state.update { it.copy(playing = false, playbackProgress = 0f) }
+    /**
+     * ストリーミング合成の本体。最初のチャンクが届いた時点で [onStarted] を呼び、再生を始める。
+     */
+    private suspend fun streamInto(
+        query: AudioQuery,
+        voice: VoiceOption,
+        format: Wav.Format,
+        expectedBytes: Int,
+        chunks: MutableList<ByteArray>,
+        onStarted: () -> Unit,
+    ) {
+        var started = false
+        engine.synthesizeStreaming(query, voice.styleId, synthCancel) { pcm, _ ->
+            chunks += pcm
+            if (!started) {
+                // 最初のチャンクで再生開始（prePhonemeLength の無音中に鳴り始める）
+                player.startStream(format, expected = expectedBytes) {
+                    _state.update { it.copy(playing = false, playbackProgress = 0f) }
+                }
+                onStarted()
+                started = true
+            }
+            if (!player.enqueue(pcm)) {
+                throw kotlinx.coroutines.CancellationException("playback stopped")
+            }
         }
-        _state.update { it.copy(playing = true, playbackProgress = 0f) }
-        // AudioTrack はコールバックを出さないので、再生位置はポーリングして反映する
+    }
+
+    /** クエリからおおよその PCM バイト数を見積もる（進捗表示用）。 */
+    private fun estimateBytes(query: AudioQuery, rate: Int, channels: Int): Int {
+        val moraSeconds =
+            query.accentPhrases.sumOf { phrase ->
+                phrase.moras.sumOf { (it.consonantLength ?: 0.0) + it.vowelLength } +
+                    (phrase.pauseMora?.let { (it.consonantLength ?: 0.0) + it.vowelLength } ?: 0.0)
+            }
+        val totalSeconds =
+            (moraSeconds / query.speedScale.coerceAtLeast(0.1)) +
+                query.prePhonemeLength + query.postPhonemeLength
+        return (totalSeconds * rate * channels * 2).toInt().coerceAtLeast(0)
+    }
+
+    private fun concat(chunks: List<ByteArray>): ByteArray {
+        if (chunks.size == 1) return chunks[0]
+        val out = ByteArrayOutputStream(chunks.sumOf { it.size })
+        chunks.forEach { out.write(it) }
+        return out.toByteArray()
+    }
+
+    private fun startProgressPolling() {
         progressJob?.cancel()
         progressJob =
             viewModelScope.launch {
@@ -373,9 +814,10 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun stop() {
+        synthCancel.set(true)
         progressJob?.cancel()
         player.stop()
-        _state.update { it.copy(playing = false, playbackProgress = 0f) }
+        _state.update { it.copy(playing = false, playbackProgress = 0f, streaming = false) }
     }
 
     /** スライダーの値をクエリへ反映する。 */
@@ -385,49 +827,109 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         query.pitchScale = s.pitchScale.toDouble()
         query.intonationScale = s.intonationScale.toDouble()
         query.volumeScale = s.volumeScale.toDouble()
+        query.prePhonemeLength = s.prePhonemeLength.toDouble()
+        query.postPhonemeLength = s.postPhonemeLength.toDouble()
+        query.outputSamplingRate = s.outputSamplingRate
     }
 
     // ------------------------------------------------------------------ 書き出し
 
-    /**
-     * 直近の WAV をキャッシュに書き出して [onReady] に渡す。
-     * 未合成なら合成してから書き出す。
-     */
-    fun exportWav(onReady: (File) -> Unit) {
+    /** 書き出す（未合成なら合成してから）。 */
+    fun exportWav(onSaved: (SavedAudio) -> Unit) {
         val voice = _state.value.selectedVoice ?: return
+        if (_state.value.export.saving) return
+        _state.update { it.copy(export = it.export.copy(saving = true)) }
         viewModelScope.launch {
             try {
-                val file =
-                    withContext(Dispatchers.IO) {
-                        val cached = pendingWav
-                        val bytes =
-                            cached
-                                ?: engine
-                                    .synthesize(
-                                        (audioQuery
-                                                ?: engine.createAudioQuery(
-                                                    _state.value.text,
-                                                    voice.styleId,
-                                                ))
-                                            .also { applyScales(it) },
-                                        voice.styleId,
-                                    )
-                                    .also { pendingWav = it }
-                        val dir =
-                            File(getApplication<Application>().cacheDir, "export").apply {
-                                mkdirs()
-                            }
-                        File(dir, Wav.suggestedFileName(voice.characterName, voice.styleName)).apply {
-                            writeBytes(bytes)
-                        }
-                    }
-                _state.update { it.copy(hasWav = true) }
-                onReady(file)
+                val bytes =
+                    pendingWav
+                        ?: synthWholeWav(voice).also { pendingWav = it }
+                val settings = _state.value.export.settings
+                val desiredName = buildExportFileName(settings)
+                val saved = exporter.save(bytes, settings, desiredName)
+                _state.update {
+                    it.copy(
+                        hasWav = true,
+                        export = it.export.copy(saving = false, lastSaved = saved),
+                    )
+                }
+                onSaved(saved)
             } catch (e: Throwable) {
                 Log.e(TAG, "export failed", e)
-                _state.update { it.copy(errorMessage = e.message) }
+                _state.update {
+                    it.copy(
+                        export = it.export.copy(saving = false),
+                        errorMessage = "保存に失敗しました: ${e.message}",
+                    )
+                }
             }
         }
+    }
+
+    /** 一括合成（書き出し用。ストリーミングせずに 1 本の WAV を作る）。 */
+    private suspend fun synthWholeWav(voice: VoiceOption): ByteArray {
+        val query = audioQuery ?: engine.createAudioQuery(_state.value.text, voice.styleId)
+        audioQuery = query
+        applyScales(query)
+        query.validate()
+        return engine.synthesize(query, voice.styleId)
+    }
+
+    // ------------------------------------------------------------------ 書き出し設定
+
+    /** 設定を更新し、ファイル名プレビューも作り直す。 */
+    fun updateExportSettings(block: (WavExportSettings) -> WavExportSettings) {
+        val next = block(_state.value.export.settings)
+        exportStore.save(next)
+        _state.update { it.copy(export = it.export.copy(settings = next)) }
+        refreshExportPreview()
+    }
+
+    fun onSaveTargetChange(target: SaveTarget) =
+        updateExportSettings { it.copy(target = target) }
+
+    fun onFileNameTemplateChange(template: String) =
+        updateExportSettings { it.copy(fileNameTemplate = template) }
+
+    fun onAutoNumberChange(enabled: Boolean) =
+        updateExportSettings { it.copy(autoNumber = enabled) }
+
+    /**
+     * SAF でフォルダを選んだとき。
+     * 表示名は URI から取れないので、[folderLabel]（Activity 側で解決）を受け取る。
+     */
+    fun onFolderPicked(uri: Uri, folderLabel: String?) {
+        updateExportSettings {
+            it.copy(
+                target = SaveTarget.Folder,
+                folderUri = uri.toString(),
+                folderLabel = folderLabel,
+            )
+        }
+    }
+
+    fun clearFolder() =
+        updateExportSettings { it.copy(folderUri = null, folderLabel = null) }
+
+    /** 直前の保存結果を消す（共有シートを出した後など）。 */
+    fun clearLastSaved() = _state.update { it.copy(export = it.export.copy(lastSaved = null)) }
+
+    /** 設定に基づくファイル名（拡張子込み）。 */
+    fun buildExportFileName(settings: WavExportSettings = _state.value.export.settings): String {
+        val voice = _state.value.selectedVoice
+        return WavExportSettingsStore.renderFileName(
+            template = settings.fileNameTemplate,
+            text = _state.value.text,
+            characterName = voice?.characterName ?: "voicevox",
+            styleName = voice?.styleName ?: "normal",
+            index = 1,
+        )
+    }
+
+    private fun refreshExportPreview() {
+        val settings = _state.value.export.settings
+        val preview = buildExportFileName(settings)
+        _state.update { it.copy(export = it.export.copy(preview = preview)) }
     }
 
     /** 共有用のクレジット表記（利用規約対応）。 */
@@ -525,6 +1027,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     fun clearError() = _state.update { it.copy(errorMessage = null) }
 
     override fun onCleared() {
+        synthCancel.set(true)
         progressJob?.cancel()
         player.stop()
         super.onCleared()

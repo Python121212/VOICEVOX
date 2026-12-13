@@ -2,4 +2,8 @@
 <paths>
     <!-- 書き出した WAV を他アプリへ共有する -->
     <cache-path name="export" path="export/" />
+    <!-- アプリ専用領域に保存した WAV を共有する -->
+    <files-path name="files_export" path="export/" />
+    <!-- Music/VOICEVOX に保存した WAV を共有する -->
+    <external-files-path name="music" path="Music/" />
 </paths>
