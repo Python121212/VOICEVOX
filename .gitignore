@@ -12,3 +12,7 @@ dist/
 # リポジトリ同梱の CI 署名鍵はコミットする（.p12 は .gitignore の対象外にしたい）
 !android/ci-signing/ci-release.p12
 !android/ci-signing/cert.pem
+
+# 署名鍵の中間生成物（必要なのは ci-release.p12 と cert.pem だけ）
+android/ci-signing/key.pk8
+android/ci-signing/cert.der
