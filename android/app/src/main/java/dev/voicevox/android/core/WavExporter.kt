@@ -80,13 +80,14 @@ class WavExporter(private val context: Context) {
         exists: (String) -> Boolean,
     ): String = WavExportSettingsStore.pickAvailable(desired, autoNumber, exists)
 
+    // 式本体（=）だと `return` が使えないので、ブロック本体で書く
     private fun saveToFolder(
         treeUri: String,
         desired: String,
         settings: WavExportSettings,
         bytes: ByteArray,
-    ): SavedAudio? =
-        try {
+    ): SavedAudio? {
+        return try {
             val tree = DocumentFile.fromTreeUri(context, Uri.parse(treeUri))
             if (tree == null || !tree.canWrite()) {
                 Log.w(TAG, "Tree is not writable: $treeUri")
@@ -117,6 +118,7 @@ class WavExporter(private val context: Context) {
             Log.w(TAG, "saveToFolder failed", e)
             null
         }
+    }
 
     private fun saveToMusic(
         desired: String,

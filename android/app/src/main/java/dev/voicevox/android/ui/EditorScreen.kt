@@ -335,26 +335,51 @@ private fun TuningCard(
     ElevatedCard(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text("調整", style = MaterialTheme.typography.titleSmall)
-            SliderRow("話速", state.speedScale, 0.5f..2.0f, onSpeed) {
-                String.format(Locale.JAPAN, "%.2fx", it)
-            }
-            SliderRow("音高", state.pitchScale, -0.15f..0.15f, onPitch) {
-                String.format(Locale.JAPAN, "%+.2f", it)
-            }
-            SliderRow("抑揚", state.intonationScale, 0f..2.0f, onIntonation) {
-                String.format(Locale.JAPAN, "%.2fx", it)
-            }
-            SliderRow("音量", state.volumeScale, 0f..2.0f, onVolume) {
-                String.format(Locale.JAPAN, "%.2fx", it)
-            }
+            // format が最後の引数なので、末尾ラムダではなく名前付き引数で渡す
+            SliderRow(
+                label = "話速",
+                value = state.speedScale,
+                range = 0.5f..2.0f,
+                onChange = onSpeed,
+                format = { String.format(Locale.JAPAN, "%.2fx", it) },
+            )
+            SliderRow(
+                label = "音高",
+                value = state.pitchScale,
+                range = -0.15f..0.15f,
+                onChange = onPitch,
+                format = { String.format(Locale.JAPAN, "%+.2f", it) },
+            )
+            SliderRow(
+                label = "抑揚",
+                value = state.intonationScale,
+                range = 0f..2.0f,
+                onChange = onIntonation,
+                format = { String.format(Locale.JAPAN, "%.2fx", it) },
+            )
+            SliderRow(
+                label = "音量",
+                value = state.volumeScale,
+                range = 0f..2.0f,
+                onChange = onVolume,
+                format = { String.format(Locale.JAPAN, "%.2fx", it) },
+            )
             HorizontalDivider(Modifier.padding(vertical = 8.dp))
             Text("無音とサンプリングレート", style = MaterialTheme.typography.labelMedium)
-            SliderRow("前の無音", state.prePhonemeLength, 0f..1.5f, onPre) {
-                String.format(Locale.JAPAN, "%.2f 秒", it)
-            }
-            SliderRow("後の無音", state.postPhonemeLength, 0f..1.5f, onPost) {
-                String.format(Locale.JAPAN, "%.2f 秒", it)
-            }
+            SliderRow(
+                label = "前の無音",
+                value = state.prePhonemeLength,
+                range = 0f..1.5f,
+                onChange = onPre,
+                format = { String.format(Locale.JAPAN, "%.2f 秒", it) },
+            )
+            SliderRow(
+                label = "後の無音",
+                value = state.postPhonemeLength,
+                range = 0f..1.5f,
+                onChange = onPost,
+                format = { String.format(Locale.JAPAN, "%.2f 秒", it) },
+            )
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("サンプリング", style = MaterialTheme.typography.labelLarge, modifier = Modifier.width(76.dp))
                 SingleChoiceSegmentedButtonRow {

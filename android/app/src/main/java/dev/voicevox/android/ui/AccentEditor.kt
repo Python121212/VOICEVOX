@@ -369,8 +369,8 @@ fun SliderRow(
     value: Float,
     range: ClosedFloatingPointRange<Float>,
     onChange: (Float) -> Unit,
-    format: (Float) -> String,
     modifier: Modifier = Modifier,
+    format: (Float) -> String,
 ) {
     Row(modifier = modifier, verticalAlignment = Alignment.CenterVertically) {
         Text(label, style = MaterialTheme.typography.labelLarge, modifier = Modifier.width(52.dp))
