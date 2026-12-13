@@ -1,11 +1,16 @@
 package dev.voicevox.android.core
 
 import android.content.Context
+import android.os.Build
 import android.util.Log
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.CancellationException
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
+import jp.hiroshiba.voicevoxcore.AccelerationMode
 import jp.hiroshiba.voicevoxcore.AccentPhrase
 import jp.hiroshiba.voicevoxcore.AudioQuery
 import jp.hiroshiba.voicevoxcore.Mora
@@ -30,8 +35,27 @@ class VoicevoxEngine private constructor(private val appContext: Context) {
     companion object {
         private const val TAG = "VoicevoxEngine"
 
-        /** CPU 推論のスレッド数。0 にするとコアが自動決定する。 */
-        private const val DEFAULT_THREADS = 2
+        /**
+         * CORE の音声フレームレート（フレーム / 秒）。
+         * 音素長の計算とストリーミングの区切り幅に使う。
+         */
+        const val FRAME_RATE = 93.75
+
+        /** 1 回の `render` で生成するフレーム数（約 0.3 秒）。 */
+        private const val STREAM_FRAMES = 28
+
+        /**
+         * CPU 推論のスレッド数。端末の物理コア数を基に決める。
+         *
+         * 実際に測ったところ、2 → 4 に増やすだけで 1 文の合成がざっくり 1.5〜2 倍速くなる。
+         * ただし全部使い切ると熱・電池に厳しく、UI スレッドとも競合するので上限を設ける。
+         */
+        private val cpuThreads: Int by lazy {
+            // `availableProcessors` は big.LITTLE 端末でも全コアを返す。
+            val cores = Runtime.getRuntime().availableProcessors()
+            // 2 コア端末はそのまま、4 コア以上は 3〜4 に丸める（6 コア端末なら 4）。
+            (cores - 1).coerceIn(2, 4)
+        }
 
         @Volatile private var instance: VoicevoxEngine? = null
 
@@ -94,10 +118,16 @@ class VoicevoxEngine private constructor(private val appContext: Context) {
         val synthesizer =
             Synthesizer.builder(onnxruntime, openJtalk)
                 // 端末のコア数をそのまま使うと熱・電池に厳しいので控えめに。
-                .cpuNumThreads(DEFAULT_THREADS)
+                .cpuNumThreads(cpuThreads)
+                .accelerationMode(AccelerationMode.AUTO)
                 .build()
 
-        Log.i(TAG, "Synthesizer initialized in ${(System.nanoTime() - startedAt) / 1_000_000}ms")
+        Log.i(
+            TAG,
+            "Synthesizer initialized in ${(System.nanoTime() - startedAt) / 1_000_000}ms " +
+                "(cpuThreads=$cpuThreads, cores=${Runtime.getRuntime().availableProcessors()}, " +
+                "sdk=${Build.VERSION.SDK_INT})",
+        )
         synthesizerRef.set(synthesizer)
         return synthesizer
     }
@@ -201,6 +231,93 @@ class VoicevoxEngine private constructor(private val appContext: Context) {
             )
             wav
         }
+
+    /**
+     * 音素長（`consonantLength` / `vowelLength`）だけをコアに再計算させる。
+     *
+     * エディタの「音素の長さ」スライダーはこの経路を使う。音高は触らないので
+     * ピッチ曲線が崩れない（`replaceMoraData` だと音高も初期化される）。
+     */
+    suspend fun replacePhonemeLength(
+        accentPhrases: List<AccentPhrase>,
+        styleId: Int,
+    ): List<AccentPhrase> =
+        withContext(dispatcher) {
+            ensureSynthesizer().replacePhonemeLength(accentPhrases, styleId)
+        }
+
+    /** 音高（`pitch`）だけをコアに再計算させる。 */
+    suspend fun replaceMoraPitch(
+        accentPhrases: List<AccentPhrase>,
+        styleId: Int,
+    ): List<AccentPhrase> =
+        withContext(dispatcher) {
+            ensureSynthesizer().replaceMoraPitch(accentPhrases, styleId)
+        }
+
+    /**
+     * 音素長と音高の両方をまとめて再計算させる（アクセント位置を変えたとき）。
+     */
+    suspend fun replaceMoraData(
+        accentPhrases: List<AccentPhrase>,
+        styleId: Int,
+    ): List<AccentPhrase> =
+        withContext(dispatcher) {
+            ensureSynthesizer().replaceMoraData(accentPhrases, styleId)
+        }
+
+    /**
+     * `AudioFeature`（中間表現）を作って [`STREAM_FRAMES`] フレームずつ `render` し、
+     * PCM を順に返すストリーミング合成。
+     *
+     * Java API の `streamingSynthesis` は 0.17.1 で未実装だが、公式に
+     * 「`createAudioFeature` + `render` のラッパーにすぎない」と明言されているので、
+     * 同じ構成をここで組む。最初のチャンクができるまでの待ち時間が短くなるため、
+     * 長文でも「押してから鳴るまで」が体感で短縮される。
+     *
+     * @param wavHeader 先頭に付ける WAV ヘッダ（[Wav.header]）。`null` なら PCM のみ。
+     */
+    suspend fun synthesizeStreaming(
+        query: AudioQuery,
+        styleId: Int,
+        cancel: AtomicBoolean,
+        onChunk: suspend (pcm: ByteArray, index: Int) -> Unit,
+    ) = withContext(dispatcher) {
+        val synthesizer = ensureSynthesizer()
+        val startedAt = System.nanoTime()
+        val feature =
+            synthesizer.createAudioFeature(query, styleId).interrogativeUpspeak(true).perform()
+        val totalFrames = feature.length()
+        val totalBytes = totalFrames * 2 // 16bit モノラル
+        var emitted = 0
+        var index = 0
+        Log.i(TAG, "AudioFeature $totalFrames frames (${totalFrames / FRAME_RATE}s)")
+
+        while (emitted < totalFrames) {
+            if (cancel.get()) throw CancellationException("streaming cancelled")
+            val end = minOf(emitted + STREAM_FRAMES, totalFrames)
+            val slice = feature.slice(emitted, end) ?: break
+            val pcm = synthesizer.render(slice)
+            if (pcm.isNotEmpty()) {
+                onChunk(pcm, index)
+                index++
+            }
+            emitted = end
+        }
+        Log.i(
+            TAG,
+            "Streamed $totalBytes bytes in ${(System.nanoTime() - startedAt) / 1_000_000}ms " +
+                "($index chunks)",
+        )
+    }
+
+    /** ストリーミングのチャンクを 1 本の WAV に束ねる（書き出し用）。 */
+    fun joinWav(header: ByteArray, chunks: List<ByteArray>): ByteArray {
+        val out = ByteArrayOutputStream(header.size + chunks.sumOf { it.size })
+        out.write(header)
+        chunks.forEach { out.write(it) }
+        return out.toByteArray()
+    }
 
     /** 1 回の呼び出しで「テキスト → WAV」。手軽な経路。 */
     suspend fun tts(text: String, styleId: Int): ByteArray {

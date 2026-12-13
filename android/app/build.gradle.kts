@@ -216,6 +216,8 @@ dependencies {
     implementation(libs.okhttp)
     // Open JTalk 辞書（tar.gz）の展開に使用
     implementation(libs.commons.compress)
+    // WAV を SAF のフォルダへ書き出すのに使用
+    implementation(libs.androidx.documentfile)
 
     // VOICEVOX CORE（Java API）。AAR は prepare_device_libs.sh / installVoicevoxAar で配置する。
     // 無い場合は build.gradle.kts 末尾の警告どおり失敗する（無言で落ちるのを避ける）。
