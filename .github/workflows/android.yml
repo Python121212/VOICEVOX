@@ -49,14 +49,39 @@ jobs:
         run: python3 ../scripts/make_stub_aar.py --out app/libs
 
       - name: Lint (Android)
+        # Maven Central の 429 など一時的な依存解決失敗に備えてリトライする
         run: |
           set -o pipefail
-          ./gradlew :app:lintDebug --no-daemon --stacktrace --console=plain 2>&1 | tee gradle.log
+          for attempt in 1 2 3; do
+            echo "::group::lintDebug attempt $attempt"
+            if ./gradlew :app:lintDebug --no-daemon --stacktrace --console=plain 2>&1 | tee -a gradle.log; then
+              echo "::endgroup::"
+              exit 0
+            fi
+            echo "::endgroup::"
+            if [[ $attempt -lt 3 ]]; then
+              echo "失敗したため 30 秒後にリトライします"
+              sleep 30
+            fi
+          done
+          exit 1
 
       - name: Assemble debug APK
         run: |
           set -o pipefail
-          ./gradlew :app:assembleDebug --no-daemon --stacktrace --console=plain 2>&1 | tee -a gradle.log
+          for attempt in 1 2 3; do
+            echo "::group::assembleDebug attempt $attempt"
+            if ./gradlew :app:assembleDebug --no-daemon --stacktrace --console=plain 2>&1 | tee -a gradle.log; then
+              echo "::endgroup::"
+              exit 0
+            fi
+            echo "::endgroup::"
+            if [[ $attempt -lt 3 ]]; then
+              echo "失敗したため 30 秒後にリトライします"
+              sleep 30
+            fi
+          done
+          exit 1
 
       - name: Report Gradle failure
         if: failure()
