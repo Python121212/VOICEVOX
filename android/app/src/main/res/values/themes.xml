@@ -1,9 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Compose 側で配色するので、起動時はシステムのダーク設定に追従するだけ -->
-    <!-- ダークテーマでも文字が読めるよう DayNight 系を親にする -->
-    <style name="Theme.Voicevox" parent="android:Theme.DeviceDefault.DayNight.NoActionBar">
+    <!--
+      起動直後の一瞬だけ表示されるテーマ。以降は Compose 側で配色する。
+      ダークテーマは values-night/themes.xml で上書きする
+      （android:Theme.DeviceDefault.DayNight は存在しないため使わない）。
+    -->
+    <style name="Theme.Voicevox" parent="@android:style/Theme.DeviceDefault.Light.NoActionBar">
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">true</item>
     </style>
 </resources>
