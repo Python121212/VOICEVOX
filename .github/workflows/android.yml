@@ -59,7 +59,6 @@ jobs:
           ./gradlew :app:assembleDebug --no-daemon --stacktrace --console=plain 2>&1 | tee -a gradle.log
 
       - name: Report Gradle failure
-        # 失敗時はコンパイルエラー等を annotation として出す（PR/コミット画面から読めるように）
         if: failure()
         run: |
           {
@@ -68,24 +67,18 @@ jobs:
             java -version 2>&1 || true
             echo "ANDROID_HOME=$ANDROID_HOME"
             ls "${ANDROID_HOME}/platforms" 2>&1 | tail -5 || true
+            tail -60 gradle.log 2>/dev/null || echo "(gradle.log なし)"
             echo '```'
-            if [[ -f gradle.log ]]; then
-              echo "### gradle.log（抜粋）"
-              echo '```'
-              grep -nE '^(e: |w: .*error|error:|FAILURE|\* What went wrong|Caused by:|> Task .* FAILED|Execution failed)' -A8 gradle.log | head -200
-              echo '```'
-            fi
           } | tee -a "$GITHUB_STEP_SUMMARY"
-          if [[ -f gradle.log ]]; then
-            # annotation は 1 行 2000 文字程度に収める
-            msg="$(grep -E '^(e: |error:|\* What went wrong|Caused by:|Execution failed|> )' gradle.log | grep -v '^> Task' | head -25 | cut -c1-400)"
-            if [[ -n "$msg" ]]; then
-              echo "::error title=Gradle failed::${msg}"
-            else
-              echo "::error title=Gradle failed::gradle.log を確認してください"
-            fi
-          fi
 
+          if [[ -f gradle.log ]]; then
+            # "What went wrong" の中身 + Kotlin のコンパイルエラー行を拾う
+            body="$( { grep -E '^e: ' gradle.log | head -10;
+                       awk '/\* What went wrong:/{f=1} f' gradle.log | head -15; } | cut -c1-300)"
+            [[ -z "$body" ]] && body="$(tail -15 gradle.log | cut -c1-300)"
+            escaped="$(printf '%s' "$body" | sed ':a;N;$!ba;s/\n/%0A/g')"
+            echo "::error title=Gradle failed::${escaped}"
+          fi
       - name: Upload lint report
         if: always()
         uses: actions/upload-artifact@v4
