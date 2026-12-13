@@ -70,7 +70,71 @@ libs/m2/jp/hiroshiba/voicevoxcore/
 
 **注意**: `voicevoxcore-android` の AAR を使うこと。`voicevoxcore`（JVM 用）は Android では動きません。
 
-## 2. ビルドと実行
+## 2. GitHub Actions で APK を作る（推奨・手元に SDK 不要）
+
+`.github/workflows/apk.yml` が、VOICEVOX CORE の AAR と ONNX Runtime を取得して
+**本物の APK** をビルドします。手元に Android SDK が無くても APK が得られます。
+ビルド成功時は APK 内に `libvoicevox_core_java_api.so` と `libvoicevox_onnxruntime.so` が
+入っていることも自動検証しています。
+
+| いつ | 何が作られるか | どこに置かれるか |
+| :- | :- | :- |
+| ブランチへの push / PR | `assembleDebug`（debug 鍵署名） | Actions の artifact `voicevox-apk-<sha>-arm64-v8a` |
+| 手動実行（Actions → Build APK → Run workflow） | debug + `assembleRelease` | artifact（ABI も指定可） |
+| `v*` タグを push | debug + `assembleRelease` | artifact **＋ GitHub Release に APK 添付** |
+
+### 取得方法（gh CLI）
+
+```bash
+# 最新の成功したビルドの APK を dist/ に取ってくる
+./scripts/fetch_apk.sh
+
+# 実行 ID を指定 / 一覧 / タグの Release から
+./scripts/fetch_apk.sh --run 49046072942
+./scripts/fetch_apk.sh --list
+./scripts/fetch_apk.sh --release v0.1.0
+
+# gh を使わない場合（ブラウザ）
+gh run view --web        # Actions の実行ページ → Artifacts からダウンロード
+```
+
+> 初回ビルドは AAR（約 30MB）と ONNX Runtime（約 20MB）のダウンロードを含めて **5〜8 分**、
+> 2 回目以降はキャッシュにより短縮されます。
+
+### 署名について
+
+- CI の既定は **debug 鍵での署名**です（そのまま実機にインストールできます）。
+- 配布用の鍵を使う場合は、リポジトリの Secrets に以下を登録してください。
+  未設定なら自動で debug 鍵にフォールバックします。
+
+| Secret | 内容 |
+| :- | :- |
+| `VOICEVOX_KEYSTORE_PATH` | キーストアのパス（CI では base64 で持たせて復元する運用が楽） |
+| `VOICEVOX_KEYSTORE_PASSWORD` | キーストアのパスワード |
+| `VOICEVOX_KEY_ALIAS` | 鍵のエイリアス |
+| `VOICEVOX_KEY_PASSWORD` | 鍵のパスワード |
+
+ローカルで署名付き release を作る場合は `android/keystore.properties` を置きます
+（`.gitignore` 済み）。
+
+```properties
+storeFile=release.keystore
+storePassword=****
+keyAlias=voicevox
+keyPassword=****
+```
+
+### ABI（arm64 / x86_64）
+
+既定は実機向けの `arm64-v8a` のみです。エミュレータも試す場合は手動実行で
+`abis` に `arm64-v8a,x86_64` を指定するか、ローカルでは次のようにします。
+
+```bash
+./scripts/prepare_device_libs.sh --abi arm64-v8a,x86_64
+cd android && ./gradlew :app:assembleDebug -PvoicevoxAbis=arm64-v8a,x86_64
+```
+
+## 3. ローカルでビルドする場合
 
 ```bash
 cd android
@@ -98,7 +162,7 @@ chmod +x gradlew
 gradle wrapper --gradle-version 8.11.1
 ```
 
-## 3. 初回起動
+## 4. 初回起動
 
 アプリは VVM（音声モデル）を持っていないため、起動時に **モデル選択画面** が開きます。
 

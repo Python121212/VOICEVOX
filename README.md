@@ -10,7 +10,24 @@ VOICEVOX CORE を Android 端末内で直接動かす、オンデバイス日本
 
 詳しい設計・つまずきどころ・ライセンスは [`android/README.md`](android/README.md) を参照してください。
 
-## クイックスタート
+## APK を入手する（いちばん簡単）
+
+GitHub Actions が本物の APK をビルドします。手元に Android SDK は不要です。
+
+```bash
+# 最新の成功ビルドから APK を dist/ に取得
+./scripts/fetch_apk.sh
+
+# 実行一覧 / 実行 ID 指定 / タグの Release から
+./scripts/fetch_apk.sh --list
+./scripts/fetch_apk.sh --run <RUN_ID>
+./scripts/fetch_apk.sh --release v0.1.0
+```
+
+ブラウザからは `gh run view --web`（またはリポジトリの Actions タブ）→ Artifacts で取得できます。
+`v*` タグを push すると GitHub Release にも APK が添付されます。
+
+## クイックスタート（ローカルビルド）
 
 ```bash
 cd android
