@@ -162,10 +162,13 @@ android {
  */
 androidComponents {
     onVariants { variant ->
+        // AGP 8 の Variant には versionName が無いので defaultConfig から取る
+        val versionName = variant.outputs.firstNotNullOfOrNull { it.versionName.orNull } ?: "0.0.0"
         variant.outputs.forEach { output ->
-            val impl = output as com.android.build.api.variant.impl.VariantOutputImpl
-            val name = "voicevox-android-${variant.versionName}-${variant.buildType}.apk"
-            impl.outputFileName.set(name)
+            // outputFileName は内部実装クラスのプロパティなので、名前解決はここで行う
+            (output as com.android.build.api.variant.impl.VariantOutputImpl).outputFileName.set(
+                "voicevox-android-$versionName-${variant.buildType}.apk",
+            )
         }
     }
 }
