@@ -95,10 +95,16 @@ jobs:
         run: ./scripts/prepare_device_libs.sh --abi "${{ steps.abis.outputs.abis }}"
 
       - name: Build debug APK
-        run: |
-          set -o pipefail
-          ./gradlew :app:assembleDebug -PvoicevoxAbis=${{ steps.abis.outputs.abis }} \
-            --no-daemon --stacktrace --console=plain 2>&1 | tee gradle.log
+        # Maven Central の 429 など一時的な失敗に備えて自動リトライする
+        uses: nick-fields/retry@v3
+        with:
+          timeout_minutes: 40
+          max_attempts: 3
+          retry_on: error
+          command: |
+            set -o pipefail
+            ./gradlew :app:assembleDebug -PvoicevoxAbis=${{ steps.abis.outputs.abis }} \
+              --no-daemon --stacktrace --console=plain 2>&1 | tee gradle.log
 
       - name: Report Gradle failure
         if: failure()
