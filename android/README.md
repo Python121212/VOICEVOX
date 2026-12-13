@@ -79,9 +79,20 @@ libs/m2/jp/hiroshiba/voicevoxcore/
 
 | いつ | 何が作られるか | どこに置かれるか |
 | :- | :- | :- |
-| ブランチへの push / PR | `assembleDebug`（debug 鍵署名） | Actions の artifact `voicevox-apk-<sha>-arm64-v8a` |
-| 手動実行（Actions → Build APK → Run workflow） | debug + `assembleRelease` | artifact（ABI も指定可） |
-| `v*` タグを push | debug + `assembleRelease` | artifact **＋ GitHub Release に APK 添付** |
+| ブランチへの push / PR | `assembleRelease`（**リリース署名**） | Actions の artifact `voicevox-apk-<sha>-arm64-v8a` |
+| 手動実行（Actions → Build APK → Run workflow） | `assembleRelease`（**リリース署名**） | artifact（ABI も指定可） |
+| `v*` タグを push | `assembleRelease`（**リリース署名**） | artifact **＋ GitHub Release に APK 添付** |
+
+### リリース（配布用）
+
+タグを push すると Release が作られ、APK が添付されます。**署名は CI のリリース鍵**です。
+
+```bash
+git tag v0.1.0 && git push origin v0.1.0
+# → https://github.com/Python121212/VOICEVOX/releases/tag/v0.1.0
+```
+
+公開済み: `voicevox-android-0.1.0-release.apk`（36.4MB）+ `signature.txt`（apksigner の検証結果）
 
 ### 取得方法（gh CLI）
 
@@ -107,16 +118,26 @@ gh run view --web        # Actions の実行ページ → Artifacts からダウ
 
 ### 署名について
 
-- CI の既定は **debug 鍵での署名**です（そのまま実機にインストールできます）。
-- 配布用の鍵を使う場合は、リポジトリの Secrets に以下を登録してください。
-  未設定なら自動で debug 鍵にフォールバックします。
+`assembleRelease` は **リポジトリ同梱のリリース鍵** `android/ci-signing/ci-release.p12`
+で署名されます（debug 鍵ではありません）。CI でもビルド後に `apksigner verify` で
+`CN=VOICEVOX Android Release` になっていることを検証しており、違えば失敗します。
 
-| Secret | 内容 |
-| :- | :- |
-| `VOICEVOX_KEYSTORE_PATH` | キーストアのパス（CI では base64 で持たせて復元する運用が楽） |
-| `VOICEVOX_KEYSTORE_PASSWORD` | キーストアのパスワード |
-| `VOICEVOX_KEY_ALIAS` | 鍵のエイリアス |
-| `VOICEVOX_KEY_PASSWORD` | 鍵のパスワード |
+```
+証明書: C=JP, O=VOICEVOX Android, CN=VOICEVOX Android Release
+SHA-256: 15a486369bac3b84eed946873ae01231b7be6f90aa35e6860aba5fa6441c7173
+方式: APK Signature Scheme v2 / RSA 2048
+```
+
+- 鍵の詳細・扱い上の注意は [`ci-signing/README.md`](ci-signing/README.md)。
+- **公開リポジトリなのでこの鍵は誰でも使えます**。気軽な sideload 用の身元としては十分ですが、
+  Play 配布など本番用の秘密鍵にはしないでください。
+- 本番鍵に差し替える場合は、次の優先順位で解決されます
+  （`app/build.gradle.kts` の `signingConfigs`）。
+  1. 環境変数 `VOICEVOX_KEYSTORE_PATH` / `VOICEVOX_KEYSTORE_PASSWORD` /
+     `VOICEVOX_KEY_ALIAS` / `VOICEVOX_KEY_PASSWORD`
+  2. `android/keystore.properties`（`.gitignore` 済み）
+  3. 同梱の `ci-signing/ci-release.p12`
+  4. どれも無ければ debug 鍵
 
 ローカルで署名付き release を作る場合は `android/keystore.properties` を置きます
 （`.gitignore` 済み）。
@@ -139,6 +160,9 @@ cd android && ./gradlew :app:assembleDebug -PvoicevoxAbis=arm64-v8a,x86_64
 ```
 
 ## 3. ローカルでビルドする場合
+
+`assembleRelease` がリリース署名（同梱鍵）で APK を作ります。`assembleDebug` は debug 署名です。
+
 
 ```bash
 cd android

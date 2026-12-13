@@ -14,21 +14,27 @@ VOICEVOX CORE を Android 端末内で直接動かす、オンデバイス日本
 
 GitHub Actions が本物の APK をビルドします。手元に Android SDK は不要です。
 
+**配布用のリリース署名済み APK は GitHub Releases に置いてあります。**
+
+- https://github.com/Python121212/VOICEVOX/releases/latest
+  （`voicevox-android-<version>-release.apk`。debug 鍵ではなくリリース鍵で署名）
+
 ```bash
-# 最新の成功ビルドから APK を dist/ に取得
+# リリースから APK を取得（いちばん手軽）
+./scripts/fetch_apk.sh --release v0.1.0
+
+# 最新の成功ビルド（artifact）から APK を dist/ に取得
 ./scripts/fetch_apk.sh
 
-# 検証済みの実行（debug + release の 2 本、約 47MB）
-./scripts/fetch_apk.sh --run 49048066322
-
-# 実行一覧 / 実行 ID 指定 / タグの Release から
+# 実行一覧
 ./scripts/fetch_apk.sh --list
-./scripts/fetch_apk.sh --run <RUN_ID>
-./scripts/fetch_apk.sh --release v0.1.0
 ```
 
-ブラウザからは `gh run view --web`（またはリポジトリの Actions タブ）→ Artifacts で取得できます。
-`v*` タグを push すると GitHub Release にも APK が添付されます。
+ブラウザからも取得できます: [Releases](https://github.com/Python121212/VOICEVOX/releases) /
+`gh run view --web`（Actions タブ → Artifacts）。
+
+APK はすべて **リリース鍵で署名**されています（詳細は
+[`android/README.md`](android/README.md#署名について)）。
 
 ## クイックスタート（ローカルビルド）
 
