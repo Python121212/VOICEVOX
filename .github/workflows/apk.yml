@@ -2,8 +2,8 @@ name: Build APK
 
 # GitHub Actions で本物の APK をビルドする。
 #   - ブランチへの push / PR: debug APK をビルドして artifact に添付
-#   - 手動実行 / タグ: release APK（debug 鍵で署名。自前鍵があればそれ）をビルドし、
-#     タグ実行時は GitHub Release に APK を添付
+#   - 手動実行: debug + release APK（ABI も指定可）
+#   - タグ (v*): 上記に加えて GitHub Release に APK を添付
 on:
   push:
     branches: ["**"]
@@ -52,7 +52,6 @@ jobs:
       - name: Resolve ABI list
         id: abis
         run: |
-          # 手動実行時は入力を、それ以外は matrix を使う
           if [[ "${{ github.event_name }}" == "workflow_dispatch" && -n "${{ inputs.abis }}" ]]; then
             echo "abis=${{ inputs.abis }}" >> "$GITHUB_OUTPUT"
           else
@@ -78,11 +77,9 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
 
       - name: Check Gradle wrapper
-        # wrapper は同梱済み。実行権限が落ちていても動くよう gradle コマンドは使わない。
         run: chmod +x gradlew && ./gradlew --version
 
       - name: Cache VOICEVOX binaries
-        id: cache-voicevox
         uses: actions/cache@v4
         with:
           path: .ci-cache
@@ -114,27 +111,6 @@ jobs:
           done
           exit 1
 
-      - name: Report Gradle failure
-        if: failure()
-        run: |
-          {
-            echo "### Gradle 診断"
-            echo '```'
-            java -version 2>&1 || true
-            echo "ANDROID_HOME=$ANDROID_HOME"
-            ls "${ANDROID_HOME}/platforms" 2>&1 | tail -5 || true
-            tail -60 gradle.log 2>/dev/null || echo "(gradle.log なし)"
-            echo '```'
-          } | tee -a "$GITHUB_STEP_SUMMARY"
-
-          if [[ -f gradle.log ]]; then
-            # "What went wrong" の中身 + Kotlin のコンパイルエラー行を拾う
-            body="$( { grep -E '^e: ' gradle.log | head -10;
-                       awk '/\* What went wrong:/{f=1} f' gradle.log | head -15; } | cut -c1-300)"
-            [[ -z "$body" ]] && body="$(tail -15 gradle.log | cut -c1-300)"
-            escaped="$(printf '%s' "$body" | sed ':a;N;$!ba;s/\n/%0A/g')"
-            echo "::error title=Gradle failed::${escaped}"
-          fi
       - name: Build release APK
         if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
         env:
@@ -160,7 +136,7 @@ jobs:
           apk=$(find ../dist -name '*.apk' | head -n 1)
           echo "checking $apk"
           unzip -l "$apk" | grep -E 'lib/.*\.so' | sed 's/^/  /'
-          # VOICEVOX CORE（JNI）と ONNX Runtime、libc++_shared が入っていること
+          # VOICEVOX CORE（JNI）と ONNX Runtime が入っていること
           unzip -l "$apk" | grep -q 'lib/.*/libvoicevox_core_java_api.so'
           unzip -l "$apk" | grep -q 'lib/.*/libvoicevox_onnxruntime.so'
 
@@ -185,3 +161,27 @@ jobs:
             - インストール前に「提供元不明のアプリ」を許可してください
             - 生成した音声を公開する際は「VOICEVOX:キャラクター名」のクレジット表記が必要です
             - 音声モデル（VVM）は初回起動時にアプリ内でダウンロードします
+
+      - name: Report Gradle failure
+        # 失敗時はコンパイルエラー等を annotation として出す（PR/コミット画面から読めるように）
+        if: failure()
+        run: |
+          {
+            echo "### Gradle 診断"
+            echo '```'
+            java -version 2>&1 || true
+            echo "ANDROID_HOME=$ANDROID_HOME"
+            ls "${ANDROID_HOME}/platforms" 2>&1 | tail -5 || true
+            tail -80 gradle.log 2>/dev/null || echo "(gradle.log なし)"
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+          if [[ -f gradle.log ]]; then
+            body="$({
+              grep -E '^e: ' gradle.log | head -10
+              awk '/\* What went wrong:/{f=1} f' gradle.log | head -15
+            } | cut -c1-300)"
+            [[ -z "$body" ]] && body="$(tail -15 gradle.log | cut -c1-300)"
+            escaped="$(printf '%s' "$body" | sed ':a;N;$!ba;s/\n/%0A/g')"
+            echo "::error title=Gradle failed::${escaped}"
+          fi
