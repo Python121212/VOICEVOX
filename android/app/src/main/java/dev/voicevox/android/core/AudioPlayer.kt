@@ -51,6 +51,10 @@ class AudioPlayer(private val scope: CoroutineScope) {
     @Volatile
     private var expectedBytes: Int = 0
 
+    /** 末尾の余韻（ミリ秒）。 */
+    @Volatile
+    private var tailMarginMs: Int = 60
+
     /** 終了時に呼ぶフック。 */
     @Volatile
     private var onFinishHook: (() -> Unit)? = null
@@ -69,7 +73,8 @@ class AudioPlayer(private val scope: CoroutineScope) {
             return
         }
         val pcm = Wav.pcm(wav)
-        startStream(format, expected = pcm.size, onFinished = onFinished)
+        // 一括再生は末尾まで確実に鳴らしたいので余韻を長めに取る
+        startStream(format, expected = pcm.size, tailMarginMs = 150, onFinished = onFinished)
         enqueue(pcm)
         endStream()
     }
@@ -82,8 +87,11 @@ class AudioPlayer(private val scope: CoroutineScope) {
     fun startStream(
         format: Wav.Format,
         expected: Int = 0,
+        /** 末尾の余韻（ミリ秒）。長い文ほど大きくすると切れにくい。 */
+        tailMarginMs: Int = 60,
         onFinished: () -> Unit = {},
     ) {
+        this.tailMarginMs = tailMarginMs
         stop()
         sessionId++
         val session = sessionId
@@ -118,11 +126,17 @@ class AudioPlayer(private val scope: CoroutineScope) {
                             }
                         }
                     }
-                    // 書き込み完了後、バッファが吐き切られるまで待つ
-                    waitForDrain(audioTrack, format)
+                    // 書き込み完了後、バッファが吐き切られるまで待つ（末尾の欠け防止）
+                    waitForDrain(
+                        audioTrack,
+                        format,
+                        written / (format.channels * 2).coerceAtLeast(2),
+                        tailMarginMs,
+                    )
                 } catch (e: Exception) {
                     Log.w(TAG, "Playback aborted", e)
                 } finally {
+                    // flush() は「再生前のバッファ破棄」用。停止時に呼ぶと末尾が消えるので使わない
                     runCatching { audioTrack.stop() }
                     runCatching { audioTrack.release() }
                     // stop() でセッションが変わっていたら状態を触らない（上書き防止）
@@ -177,11 +191,30 @@ class AudioPlayer(private val scope: CoroutineScope) {
         endStream()
     }
 
-    private suspend fun waitForDrain(audioTrack: AudioTrack, format: Wav.Format) {
-        // AudioTrack には「残り再生時間」の API が無いので、バッファ分だけ待つ
-        val bufferSeconds =
-            (audioTrack.bufferSizeInFrames.toDouble() / format.sampleRate).coerceAtLeast(0.05)
-        kotlinx.coroutines.delay((bufferSeconds * 1000).toLong() + 50)
+    /**
+     * 書き込みが終わった後、AudioTrack のバッファが実際に鳴り終わるまで待つ。
+     *
+     * ここが短いと**文の最後が切れる**（バッファに残った末尾数十〜100ms を捨ててしまう）。
+     * `getPlaybackHeadPosition()` は「再生済みフレーム数」を返すので、
+     * 書き込んだ総フレーム数に達するまでポーリングするのが確実。
+     * API 24+ なので minSdk 26 では常に使える。
+     */
+    private suspend fun waitForDrain(
+        audioTrack: AudioTrack,
+        format: Wav.Format,
+        totalFrames: Int,
+        extraTailMs: Int = 60,
+    ) {
+        val channelCount = format.channels.coerceAtLeast(1)
+        // 書き込み済みフレーム数（= 再生すべき総フレーム数）に達するまで待つ
+        val deadline = System.currentTimeMillis() + 5_000
+        while (System.currentTimeMillis() < deadline) {
+            val played = runCatching { audioTrack.playbackHeadPosition }.getOrDefault(0)
+            if (played >= totalFrames) break
+            kotlinx.coroutines.delay(10)
+        }
+        // 最終フレームが DAC に届くまでの僅かな余韻（バッファ境界の取りこぼし対策）
+        if (extraTailMs > 0) kotlinx.coroutines.delay(extraTailMs.toLong())
     }
 
     /** 再生中のフォアグラウンド保証用（将来のサービス化で使う）。 */
@@ -191,16 +224,27 @@ class AudioPlayer(private val scope: CoroutineScope) {
     /** 再生停止。 */
     fun stop() {
         sessionId++
+        val wasPlaying = isPlaying
         onFinishHook = null
         job?.cancel()
         job = null
         queue.clear()
+        // flush() は「再生前のバッファ破棄」用。停止時に呼ぶと末尾が消えるので pause → release のみ
         runCatching { track?.pause() }
-        runCatching { track?.flush() }
         runCatching { track?.release() }
         track = null
         isPlaying = false
         progress = 0f
+        // 呼び出し側が「停止した」ことを検知できるようにする（UI が再生中のまま固まるのを防ぐ）
+        if (wasPlaying) finishListeners.forEach { runCatching { it() } }
+    }
+
+    /** 停止時に呼ぶリスナー（ViewModel が UI を戻すのに使う）。 */
+    private val finishListeners = mutableListOf<() -> Unit>()
+
+    /** 停止・再生終了をまとめて受け取る。 */
+    fun addOnStopListener(listener: () -> Unit) {
+        finishListeners += listener
     }
 
     /** 再生中かどうか（合成ループの中断判定に使う）。 */
