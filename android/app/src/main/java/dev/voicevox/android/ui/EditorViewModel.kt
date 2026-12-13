@@ -770,9 +770,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             chunks += pcm
             if (!started) {
                 // 最初のチャンクで再生開始（prePhonemeLength の無音中に鳴り始める）
-                // 長い文ほど末尾の余韻を長めに取り、語尾が切れないようにする
-                val tailMs = (120 + expectedBytes / 48000 * 8).coerceIn(120, 400)
-                player.startStream(format, expected = expectedBytes, tailMarginMs = tailMs) {
+                player.startStream(format, expected = expectedBytes) {
                     _state.update { it.copy(playing = false, playbackProgress = 0f) }
                 }
                 onStarted()
