@@ -6,7 +6,10 @@ VOICEVOX CORE を Android 端末内で直接動かす、オンデバイス日本
 - Kotlin / Jetpack Compose（Material 3）
 - VOICEVOX CORE 0.17.1（Java API / AAR）
 - 音声モデル（VVM）は初回起動時に選択ダウンロード
-- アクセント句の編集・話速/音高/抑揚/音量の調整・WAV 書き出しに対応
+- アクセント句の編集（高さ / ピッチ / 長さの 3 モード）
+- 話速/音高/抑揚/音量/無音/サンプリングレートの調整
+- WAV はファイル名テンプレートと保存先（フォルダ / Music / アプリ内）を指定して保存
+- ストリーミング合成で「押してから鳴るまで」を短縮
 
 詳しい設計・つまずきどころ・ライセンスは [`android/README.md`](android/README.md) を参照してください。
 
@@ -18,10 +21,11 @@ GitHub Actions が本物の APK をビルドします。手元に Android SDK �
 
 - https://github.com/Python121212/VOICEVOX/releases/latest
   （`voicevox-android-<version>-release.apk`。debug 鍵ではなくリリース鍵で署名）
+- 最新: **v0.2.0** — イントネーションの詳細編集（ピッチ/長さ）、WAV の保存先・ファイル名設定、ストリーミング合成による高速化
 
 ```bash
 # リリースから APK を取得（いちばん手軽）
-./scripts/fetch_apk.sh --release v0.1.0
+./scripts/fetch_apk.sh --release v0.2.0
 
 # 最新の成功ビルド（artifact）から APK を dist/ に取得
 ./scripts/fetch_apk.sh
