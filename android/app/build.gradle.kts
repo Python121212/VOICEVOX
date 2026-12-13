@@ -96,18 +96,22 @@ android {
             if (propsFile.isFile) {
                 propsFile.inputStream().use { props.load(it) }
             }
-            val propsStorePath = props.getProperty("storeFile")
+            // CI で Secrets 未設定の場合、環境変数は「空文字」で渡ってくる。
+            // 空文字をパスとして解決すると IllegalArgumentException になるので弾く。
+            fun env(name: String): String? = System.getenv(name)?.takeIf { it.isNotBlank() }
+
+            val propsStorePath = props.getProperty("storeFile")?.takeIf { it.isNotBlank() }
             val storePath =
-                System.getenv("VOICEVOX_KEYSTORE_PATH")
+                env("VOICEVOX_KEYSTORE_PATH")
                     ?: propsStorePath?.let { rootProject.file(it).absolutePath }
             // 存在しないパスを設定するとビルドが失敗するので、実在するときだけ使う
             if (storePath != null && file(storePath).isFile) {
                 storeFile = file(storePath)
                 storePassword =
-                    System.getenv("VOICEVOX_KEYSTORE_PASSWORD") ?: props.getProperty("storePassword")
-                keyAlias = System.getenv("VOICEVOX_KEY_ALIAS") ?: props.getProperty("keyAlias")
+                    env("VOICEVOX_KEYSTORE_PASSWORD") ?: props.getProperty("storePassword")
+                keyAlias = env("VOICEVOX_KEY_ALIAS") ?: props.getProperty("keyAlias")
                 keyPassword =
-                    System.getenv("VOICEVOX_KEY_PASSWORD") ?: props.getProperty("keyPassword")
+                    env("VOICEVOX_KEY_PASSWORD") ?: props.getProperty("keyPassword")
             }
         }
     }
