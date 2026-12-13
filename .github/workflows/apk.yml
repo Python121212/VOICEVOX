@@ -1,9 +1,14 @@
 name: Build APK
 
-# GitHub Actions で本物の APK をビルドする。
-#   - ブランチへの push / PR: debug APK をビルドして artifact に添付
-#   - 手動実行: debug + release APK（ABI も指定可）
-#   - タグ (v*): 上記に加えて GitHub Release に APK を添付
+# GitHub Actions でリリース署名済み APK をビルドする。
+#   - ブランチへの push / PR: release APK をビルドして artifact に添付
+#   - 手動実行: 同上（ABI も指定可）
+#   - タグ (v*): ビルドした APK を GitHub Release に添付
+#
+# 署名鍵は android/ci-signing/ci-release.p12（リポジトリ同梱・PKCS#12）を使う。
+# 自前の鍵に差し替えたい場合は Secrets に VOICEVOX_KEYSTORE_PASSWORD /
+# VOICEVOX_KEY_ALIAS / VOICEVOX_KEY_PASSWORD を入れ、ビルド前にキーストアを
+# 配置して VOICEVOX_KEYSTORE_PATH を渡す（build.gradle.kts 側の優先順位を参照）。
 on:
   push:
     branches: ["**"]
@@ -17,10 +22,6 @@ on:
         description: "対象 ABI（カンマ区切り）"
         required: false
         default: "arm64-v8a"
-      build_release:
-        description: "release APK も作る"
-        type: boolean
-        default: true
 
 concurrency:
   group: apk-${{ github.ref }}
@@ -35,7 +36,7 @@ env:
 
 jobs:
   build:
-    name: assemble (${{ matrix.abi }})
+    name: release APK (${{ matrix.abi }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -91,14 +92,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: ./scripts/prepare_device_libs.sh --abi "${{ steps.abis.outputs.abis }}"
 
-      - name: Build debug APK
-        # Maven Central の 429 など一時的な失敗に備えて、シェル側でリトライする
-        # （working-directory: android を保つため composite action は使わない）
+      - name: Build release APK
+        # リポジトリ同梱のリリース鍵（android/ci-signing）で署名される。
+        # Maven Central の 429 など一時的な失敗に備えてシェル側でリトライする。
         run: |
           set -o pipefail
           for attempt in 1 2 3; do
-            echo "::group::assembleDebug attempt $attempt"
-            if ./gradlew :app:assembleDebug -PvoicevoxAbis=${{ steps.abis.outputs.abis }} \
+            echo "::group::assembleRelease attempt $attempt"
+            if ./gradlew :app:assembleRelease -PvoicevoxAbis=${{ steps.abis.outputs.abis }} \
                  --no-daemon --stacktrace --console=plain 2>&1 | tee -a gradle.log; then
               echo "::endgroup::"
               exit 0
@@ -111,56 +112,63 @@ jobs:
           done
           exit 1
 
-      - name: Build release APK
-        if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
-        env:
-          VOICEVOX_KEYSTORE_PATH: ${{ secrets.VOICEVOX_KEYSTORE_PATH }}
-          VOICEVOX_KEYSTORE_PASSWORD: ${{ secrets.VOICEVOX_KEYSTORE_PASSWORD }}
-          VOICEVOX_KEY_ALIAS: ${{ secrets.VOICEVOX_KEY_ALIAS }}
-          VOICEVOX_KEY_PASSWORD: ${{ secrets.VOICEVOX_KEY_PASSWORD }}
-        run: |
-          # 自前の署名鍵が Secrets に無ければ debug 鍵で署名される（build.gradle.kts 側で判定）
-          set -o pipefail
-          ./gradlew :app:assembleRelease -PvoicevoxAbis=${{ steps.abis.outputs.abis }} \
-            --no-daemon --stacktrace --console=plain 2>&1 | tee -a gradle.log
-
       - name: Collect APKs
         run: |
           mkdir -p ../dist
-          find app/build/outputs/apk -name '*.apk' -print -exec cp {} ../dist/ \;
+          find app/build/outputs/apk/release -name '*.apk' -print -exec cp {} ../dist/ \;
           ls -lh ../dist
 
-      - name: Verify APK contains native libraries
+      - name: Verify APK signature and native libraries
+        id: verify
         run: |
-          set -e
+          set -euo pipefail
           apk=$(find ../dist -name '*.apk' | head -n 1)
           echo "checking $apk"
+          echo "apk_name=$(basename "$apk")" >> "$GITHUB_OUTPUT"
+
+          # 1. ネイティブライブラリ（VOICEVOX CORE の JNI と ONNX Runtime）が入っていること
           unzip -l "$apk" | grep -E 'lib/.*\.so' | sed 's/^/  /'
-          # VOICEVOX CORE（JNI）と ONNX Runtime が入っていること
           unzip -l "$apk" | grep -q 'lib/.*/libvoicevox_core_java_api.so'
           unzip -l "$apk" | grep -q 'lib/.*/libvoicevox_onnxruntime.so'
+
+          # 2. リリース鍵で署名されていること（debug 鍵ではないこと）
+          build_tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
+          "$build_tools/apksigner" verify --verbose --print-certs "$apk" | tee ../signature.txt
+          unzip -p "$apk" META-INF/CERT.RSA > /dev/null 2>&1 && {
+            echo "::error::v1 署名ストアが同梱されています（想定外）"; exit 1
+          } || true
+          grep -qi 'CN=VOICEVOX Android Release' ../signature.txt || {
+            echo "::error::リリース鍵以外で署名されています"; exit 1
+          }
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: voicevox-apk-${{ github.sha }}-${{ matrix.abi }}
-          path: dist/*.apk
+          path: |
+            dist/*.apk
+            signature.txt
           if-no-files-found: error
           retention-days: 30
 
-      - name: Attach APKs to GitHub Release
+      - name: Create or update GitHub Release
+        # タグ push のときだけ Release を作成し、APK を添付する。
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/*.apk
+          files: |
+            dist/*.apk
+            signature.txt
           generate_release_notes: true
           body: |
             VOICEVOX CORE (${{ env.VOICEVOX_CORE_VERSION }}) / ONNX Runtime
-            (${{ env.ONNXRUNTIME_VERSION }}) 同梱の Android ビルドです。
+            (${{ env.ONNXRUNTIME_VERSION }}) 同梱の Android 版です。
 
-            - インストール前に「提供元不明のアプリ」を許可してください
+            - **リリース署名済み** APK です（`android/ci-signing/ci-release.p12`）
+            - インストール前に「提供元不明のアプリ」の許可が必要です
             - 生成した音声を公開する際は「VOICEVOX:キャラクター名」のクレジット表記が必要です
-            - 音声モデル（VVM）は初回起動時にアプリ内でダウンロードします
+            - 音声モデル（VVM）と OpenJTalk 辞書は初回起動時にアプリ内で取得します
+            - 対象 ABI: `${{ steps.abis.outputs.abis }}`
 
       - name: Report Gradle failure
         # 失敗時はコンパイルエラー等を annotation として出す（PR/コミット画面から読めるように）

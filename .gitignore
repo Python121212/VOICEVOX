@@ -8,3 +8,7 @@ local.properties
 
 # scripts/fetch_apk.sh の取得先
 dist/
+
+# リポジトリ同梱の CI 署名鍵はコミットする（.p12 は .gitignore の対象外にしたい）
+!android/ci-signing/ci-release.p12
+!android/ci-signing/cert.pem

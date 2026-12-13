@@ -77,11 +77,17 @@ android {
     /**
      * リリース用署名。
      *
-     * CI では debug のキーストアで署名する（`assembleRelease` の成果物 = インストール可能な APK）。
-     * 配布用に自分のキーを使う場合は、リポジトリ直下に置いた `release.keystore` と
-     * `keystore.properties` を用意するか、環境変数
-     * `VOICEVOX_KEYSTORE_PATH` / `VOICEVOX_KEYSTORE_PASSWORD` /
-     * `VOICEVOX_KEY_ALIAS` / `VOICEVOX_KEY_PASSWORD` を設定する。
+     * 既定はリポジトリ同梱の CI 用リリース鍵（`android/ci-signing/`）で署名する。
+     * これがある限り、どの環境（GitHub Actions / 手元）でも同じ鍵で署名され、
+     * 上書きインストールできる release APK が作れる。
+     * CI 用鍵は公開リポジトリに含まれるため「配布用の本鍵」ではない点に注意
+     * （気軽な sideload 用の身元として使う）。
+     *
+     * 自前の鍵に差し替える場合は次の優先順位で解決する:
+     *   1. 環境変数 VOICEVOX_KEYSTORE_PATH / _PASSWORD / _KEY_ALIAS / _KEY_PASSWORD
+     *   2. keystore.properties（リポジトリ直下・.gitignore 済み）の storeFile など
+     *   3. android/ci-signing/ci-release.p12（同梱の CI 用鍵）
+     * どれも無ければ debug 鍵で署名する。
      *
      * keystore.properties の例:
      *   storeFile=release.keystore
@@ -90,7 +96,7 @@ android {
      *   keyPassword=****
      */
     signingConfigs {
-        create("releaseFromProps") {
+        create("release") {
             val propsFile = rootProject.file("keystore.properties")
             val props = Properties()
             if (propsFile.isFile) {
@@ -100,18 +106,31 @@ android {
             // 空文字をパスとして解決すると IllegalArgumentException になるので弾く。
             fun env(name: String): String? = System.getenv(name)?.takeIf { it.isNotBlank() }
 
+            val bundledKeystore = rootProject.file("ci-signing/ci-release.p12")
             val propsStorePath = props.getProperty("storeFile")?.takeIf { it.isNotBlank() }
             val storePath =
                 env("VOICEVOX_KEYSTORE_PATH")
                     ?: propsStorePath?.let { rootProject.file(it).absolutePath }
+                    ?: bundledKeystore.takeIf { it.isFile }?.absolutePath
+
             // 存在しないパスを設定するとビルドが失敗するので、実在するときだけ使う
             if (storePath != null && file(storePath).isFile) {
                 storeFile = file(storePath)
+                // PKCS#12 同梱鍵はパスワード等も既定値を持たせておく
+                storeType = if (storePath.endsWith(".p12", ignoreCase = true)) "PKCS12" else "JKS"
+                val isBundled = propsStorePath == null && env("VOICEVOX_KEYSTORE_PATH") == null
                 storePassword =
-                    env("VOICEVOX_KEYSTORE_PASSWORD") ?: props.getProperty("storePassword")
-                keyAlias = env("VOICEVOX_KEY_ALIAS") ?: props.getProperty("keyAlias")
+                    env("VOICEVOX_KEYSTORE_PASSWORD")
+                        ?: props.getProperty("storePassword")
+                        ?: if (isBundled) "voicevox-ci-release" else null
+                keyAlias =
+                    env("VOICEVOX_KEY_ALIAS")
+                        ?: props.getProperty("keyAlias")
+                        ?: if (isBundled) "voicevox" else null
                 keyPassword =
-                    env("VOICEVOX_KEY_PASSWORD") ?: props.getProperty("keyPassword")
+                    env("VOICEVOX_KEY_PASSWORD")
+                        ?: props.getProperty("keyPassword")
+                        ?: if (isBundled) "voicevox-ci-release" else null
             }
         }
     }
@@ -124,10 +143,10 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
-            // 自前のキーが用意されていればそれで、無ければ debug 鍵で署名する（CI 既定）
+            // 署名鍵が解決できていれば release 鍵、無ければ debug 鍵
             signingConfig =
-                if (signingConfigs.getByName("releaseFromProps").storeFile != null) {
-                    signingConfigs.getByName("releaseFromProps")
+                if (signingConfigs.getByName("release").storeFile != null) {
+                    signingConfigs.getByName("release")
                 } else {
                     signingConfigs.getByName("debug")
                 }
