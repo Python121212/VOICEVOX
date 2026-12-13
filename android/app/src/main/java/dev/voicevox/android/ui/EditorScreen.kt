@@ -168,9 +168,12 @@ fun EditorScreen(
                 onExport = { viewModel.exportWav(onExport) },
             )
 
-            if (state.errorMessage != null && state.phase != EditorPhase.Failed) {
+            // デリゲートプロパティ（by collectAsStateWithLifecycle）はスマートキャストできないため
+            // ローカル変数に受けてから分岐する
+            val message = state.errorMessage
+            if (message != null && state.phase != EditorPhase.Failed) {
                 Text(
-                    state.errorMessage,
+                    text = message,
                     color = MaterialTheme.colorScheme.error,
                     style = MaterialTheme.typography.bodySmall,
                 )
