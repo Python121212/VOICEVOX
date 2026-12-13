@@ -72,13 +72,13 @@ jobs:
             if [[ -f gradle.log ]]; then
               echo "### gradle.log（抜粋）"
               echo '```'
-              grep -nE '^(e: |w: .*error|error:|FAILURE|\* What went wrong|Caused by:|> Task .* FAILED|Execution failed)' -A4 gradle.log | head -120
+              grep -nE '^(e: |w: .*error|error:|FAILURE|\* What went wrong|Caused by:|> Task .* FAILED|Execution failed)' -A8 gradle.log | head -200
               echo '```'
             fi
           } | tee -a "$GITHUB_STEP_SUMMARY"
           if [[ -f gradle.log ]]; then
             # annotation は 1 行 2000 文字程度に収める
-            msg="$(grep -E '^(e: |error:|\* What went wrong|Caused by:|Execution failed)' gradle.log | head -20 | cut -c1-500)"
+            msg="$(grep -E '^(e: |error:|\* What went wrong|Caused by:|Execution failed|> )' gradle.log | grep -v '^> Task' | head -25 | cut -c1-400)"
             if [[ -n "$msg" ]]; then
               echo "::error title=Gradle failed::${msg}"
             else
